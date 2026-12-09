@@ -18,6 +18,16 @@ test('identify names the containers this app treats differently', () => {
   assert.equal(identify(new Uint8Array([0x4d, 0x5a, 0x90, 0x00])).kind, 'exe')
   assert.match(REFUSALS.exe, /no cleaned copy/i)
   assert.equal(identify(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>')).kind, 'svg')
+  assert.equal(identify(new TextEncoder().encode('{\\rtf1 hello')).kind, 'rtf')
+  assert.equal(identify(new TextEncoder().encode('%!PS-Adobe-3.0')).kind, 'postscript')
+  assert.equal(identify(new TextEncoder().encode('ITSF')).kind, 'chm')
+  const avif = new Uint8Array(16)
+  avif.set(new TextEncoder().encode('ftypavif'), 4)
+  assert.equal(identify(avif).kind, 'avif')
+  const utf16 = new Uint8Array([0xff, 0xfe, 0x3c, 0x00, 0x73, 0x00, 0x76, 0x00, 0x67, 0x00])
+  assert.equal(identify(utf16).kind, 'utf16')
+  assert.match(REFUSALS.rtf, /no download/i)
+  assert.match(REFUSALS.chm, /compiled help/i)
 })
 
 test('gif rebuild drops comments and trailing bytes and keeps the image block', async () => {
