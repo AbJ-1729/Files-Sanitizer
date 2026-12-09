@@ -101,7 +101,20 @@ button, summary { font: inherit; font-style: normal; }
   line-height: 1.4;
 }
 
-.status { min-height: 1.2em; margin: 12px 0; }
+.status { min-height: 1.2em; margin: 12px 0 8px; }
+
+.progress {
+  height: 10px;
+  margin: 0 0 12px;
+  background: var(--paper);
+  border: 2px solid var(--ink);
+}
+
+.progress div {
+  height: 100%;
+  width: 0;
+  background: var(--action);
+}
 
 .layout {
   display: grid;

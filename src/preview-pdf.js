@@ -11,7 +11,7 @@ function canvasToPng(canvas) {
   })
 }
 
-export async function previewPdf(input) {
+export async function previewPdf(input, onProgress) {
   const data = new Uint8Array(input)
   const task = getDocument({ data, isEvalSupported: false })
   const pdf = await task.promise
@@ -41,6 +41,7 @@ export async function previewPdf(input) {
       }
       lines.push(text.trim())
       page.cleanup?.()
+      if (typeof onProgress === 'function') await onProgress(index / count)
     }
   } finally {
     try {

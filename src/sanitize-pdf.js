@@ -256,7 +256,10 @@ function refuse(message, code) {
   return error
 }
 
-export async function sanitizePdf(input) {
+export async function sanitizePdf(input, onProgress) {
+  const report = async (fraction) => {
+    if (typeof onProgress === 'function') await onProgress(fraction)
+  }
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input)
   let src
   try {
@@ -271,6 +274,7 @@ export async function sanitizePdf(input) {
   if (src.getPageCount() < 1) {
     throw refuse('This PDF has no pages. There is no download.', 'empty')
   }
+  await report(0.15)
 
   const catalog = src.catalog
   catalog.delete(PDFName.of('OpenAction'))
@@ -284,18 +288,25 @@ export async function sanitizePdf(input) {
     names.delete(PDFName.of('EmbeddedFiles'))
   }
   stripOutlines(src, catalog.get(PDFName.of('Outlines')), 0, new Set())
+  await report(0.3)
 
   let droppedJbig2 = false
-  for (const page of src.getPages()) {
+  const pages = src.getPages()
+  for (let index = 0; index < pages.length; index++) {
+    const page = pages[index]
     page.node.delete(PDFName.of('AA'))
     stripAnnots(src, page.node)
     if (stripJbig2(src, page.node)) droppedJbig2 = true
+    await report(0.3 + (0.25 * (index + 1)) / pages.length)
   }
 
   const dst = await PDFDocument.create()
   const copied = await dst.copyPages(src, src.getPageIndices())
+  await report(0.75)
   for (const page of copied) dst.addPage(page)
   stripDocumentInfo(dst)
+  await report(0.85)
   const saved = await dst.save({ useObjectStreams: false })
+  await report(1)
   return { bytes: saved, droppedJbig2 }
 }

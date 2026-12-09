@@ -24,6 +24,11 @@ function removed(line, hint = '') {
   return { tone: 'removed', line, hint }
 }
 
+function removedValue(label, value) {
+  const { shown, hint } = clip(value)
+  return removed(`${label}: ${shown}`, hint)
+}
+
 export function describePdf(report) {
   const items = []
   const names = report.names
@@ -35,13 +40,21 @@ export function describePdf(report) {
   } else if (names.JavaScript || names.JS) {
     items.push(removed('Removed script'))
   }
-  if (names.OpenAction && !scripts.length) items.push(removed('Removed open action'))
+  if (names.OpenAction && !scripts.length) {
+    const actions = report.openActions || []
+    if (actions.length) {
+      for (const action of actions) items.push(removedValue('Removed open action', action))
+    } else items.push(removed('Removed open action'))
+  }
   if (names.AA) items.push(removed('Removed automatic actions'))
   if (names.Launch) items.push(removed('Removed launch action'))
   if (names.SubmitForm) items.push(removed('Removed form submit'))
   if (names.ImportData) items.push(removed('Removed data import'))
   if (names.GoToR || names.GoToE) items.push(removed('Removed link to another file'))
-  if (names.URI) items.push(removed('Removed web link'))
+  const links = report.uris || []
+  if (links.length) {
+    for (const url of links) items.push(removedValue('Removed web link', url))
+  } else if (names.URI) items.push(removed('Removed web link'))
   if (names.RichMedia || names.RichMediaExecute || names.Movie || names.Sound) items.push(removed('Removed embedded media'))
   if (names.XFA) items.push(removed('Removed XFA form'))
   if (names.EmbeddedFile || names.EmbeddedFiles) items.push(removed('Removed attachment'))

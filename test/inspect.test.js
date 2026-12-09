@@ -30,6 +30,51 @@ test('pdf fixture exposes an open-action script and document details', async () 
   assert.equal(SCRIPT.includes('not an exploit'), true)
 })
 
+test('open action and web link keep their text', async () => {
+  const doc = await PDFDocument.create()
+  const page = doc.addPage([200, 200])
+  const open = doc.context.obj({
+    Type: 'Action',
+    S: 'Named',
+    N: 'Print',
+  })
+  doc.catalog.set(PDFName.of('OpenAction'), doc.context.register(open))
+  const longUrl = `https://example.com/${'a'.repeat(90)}`
+  const link = doc.context.register(doc.context.obj({
+    Type: 'Annot',
+    Subtype: 'Link',
+    Rect: [0, 0, 10, 10],
+    A: doc.context.obj({
+      Type: 'Action',
+      S: 'URI',
+      URI: PDFString.of(longUrl),
+    }),
+  }))
+  page.node.set(PDFName.of('Annots'), doc.context.obj([link]))
+  const bytes = await doc.save({ useObjectStreams: false })
+  const items = describePdf(inspectPdf(bytes))
+  const action = items.find((item) => item.line.startsWith('Removed open action'))
+  const linkLine = items.find((item) => item.line.startsWith('Removed web link'))
+  assert.ok(action, items.map((item) => item.line).join(' | '))
+  assert.equal(action.line, 'Removed open action: Print')
+  assert.equal(action.hint, '')
+  assert.ok(linkLine, items.map((item) => item.line).join(' | '))
+  assert.match(linkLine.line, /^Removed web link: https:\/\/example.com\/a+…$/)
+  assert.equal(linkLine.hint, longUrl)
+})
+
+test('pdf rebuild reports progress as each step finishes', async () => {
+  const source = await buildPdfFixture()
+  const marks = []
+  await sanitizePdf(source, (fraction) => {
+    marks.push(fraction)
+  })
+  assert.ok(marks.length >= 4)
+  assert.equal(marks.at(-1), 1)
+  assert.ok(marks[0] > 0 && marks[0] < 1)
+  for (let index = 1; index < marks.length; index++) assert.ok(marks[index] >= marks[index - 1])
+})
+
 test('obfuscated PDF names are counted after hex decoding', () => {
   const bytes = new TextEncoder().encode('%PDF-1.7\n/J#61vaScript\n/Open#41ction\n%%EOF\n')
   const report = inspectPdf(bytes)

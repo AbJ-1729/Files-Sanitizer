@@ -299,7 +299,226 @@ function blankInfo() {
   }
 }
 
-function walk(bytes, counts, info, scripts) {
+function skipWs(bytes, i) {
+  while (i < bytes.length && isWs(bytes[i])) i++
+  return i
+}
+
+function readableValue(value) {
+  const clean = String(value || '').replace(/\0/g, '').replace(/\s+/g, ' ').trim()
+  if (!clean) return ''
+  let readable = 0
+  const sample = Math.min(clean.length, 80)
+  for (let i = 0; i < sample; i++) {
+    const code = clean.charCodeAt(i)
+    if (code === 9 || code === 10 || code === 13 || (code >= 32 && code < 127) || code > 160) readable++
+  }
+  if (!sample || readable / sample < 0.85) return ''
+  return clean.length > 4000 ? clean.slice(0, 4000) : clean
+}
+
+function rememberText(list, value, limit) {
+  const clean = readableValue(value)
+  if (!clean || list.includes(clean) || list.length >= limit) return
+  list.push(clean)
+}
+
+function readRefToken(bytes, i) {
+  i = skipWs(bytes, i)
+  if (i >= bytes.length || bytes[i] < 0x30 || bytes[i] > 0x39) return null
+  let num = 0
+  const numStart = i
+  while (i < bytes.length && bytes[i] >= 0x30 && bytes[i] <= 0x39 && i - numStart < 10) {
+    num = num * 10 + (bytes[i] - 0x30)
+    i++
+  }
+  const genAt = skipWs(bytes, i)
+  if (genAt === i || bytes[genAt] < 0x30 || bytes[genAt] > 0x39) return null
+  let gen = 0
+  let j = genAt
+  while (j < bytes.length && bytes[j] >= 0x30 && bytes[j] <= 0x39 && j - genAt < 6) {
+    gen = gen * 10 + (bytes[j] - 0x30)
+    j++
+  }
+  const rAt = skipWs(bytes, j)
+  if (bytes[rAt] !== 0x52) return null
+  if (rAt + 1 < bytes.length && !isDelim(bytes[rAt + 1])) return null
+  return { num, gen, next: rAt + 1 }
+}
+
+function objectOffset(extras, bytes, num, gen) {
+  if (!extras.objects) extras.objects = new Map()
+  const key = `${num}:${gen}`
+  if (extras.objects.has(key)) return extras.objects.get(key)
+  const marker = `${num} ${gen} obj`
+  const needle = Array.from(marker, (ch) => ch.charCodeAt(0))
+  let from = 0
+  let at = -1
+  while (from < bytes.length) {
+    const found = findAscii(bytes, needle, from)
+    if (found < 0) break
+    if (found === 0 || isWs(bytes[found - 1])) {
+      at = found + needle.length
+      break
+    }
+    from = found + 1
+  }
+  extras.objects.set(key, at)
+  return at
+}
+
+function textFromObject(bytes, i) {
+  i = skipWs(bytes, i)
+  if (i >= bytes.length) return ''
+  if (bytes[i] === 0x28) return readLiteral(bytes, i).text
+  if (bytes[i] === 0x3c && bytes[i + 1] !== 0x3c) return readHexString(bytes, i).text
+  if (bytes[i] !== 0x3c || bytes[i + 1] !== 0x3c) return ''
+  let j = i + 2
+  let depth = 1
+  let length = -1
+  let flate = false
+  const end = Math.min(bytes.length, i + 200000)
+  while (j < end && depth > 0) {
+    if (bytes[j] === 0x3c && bytes[j + 1] === 0x3c) {
+      depth++
+      j += 2
+      continue
+    }
+    if (bytes[j] === 0x3e && bytes[j + 1] === 0x3e) {
+      depth--
+      j += 2
+      continue
+    }
+    if (bytes[j] === 0x2f) {
+      const named = readName(bytes, j)
+      if (depth === 1 && named.name === 'Length') {
+        const ref = readRefToken(bytes, named.next)
+        if (!ref) {
+          let k = skipWs(bytes, named.next)
+          let n = 0
+          let saw = false
+          while (k < bytes.length && bytes[k] >= 0x30 && bytes[k] <= 0x39) {
+            saw = true
+            n = n * 10 + (bytes[k] - 0x30)
+            k++
+          }
+          if (saw) length = n
+        }
+      } else if (named.name === 'FlateDecode') flate = true
+      j = Math.max(named.next, j + 1)
+      continue
+    }
+    j++
+  }
+  const marker = [0x73, 0x74, 0x72, 0x65, 0x61, 0x6d]
+  const at = findAscii(bytes, marker, j, Math.min(bytes.length, j + 40))
+  if (at < 0 || length < 0 || at > j + 40) return ''
+  let p = at + marker.length
+  if (bytes[p] === 0x0d) p++
+  if (bytes[p] !== 0x0a || p + length > bytes.length) return ''
+  p++
+  let data = bytes.subarray(p, p + length)
+  if (flate) {
+    try {
+      data = inflate(data)
+    } catch {
+      return ''
+    }
+  }
+  let text = ''
+  const limit = Math.min(data.length, 4000)
+  for (let n = 0; n < limit; n++) text += String.fromCharCode(data[n])
+  return text
+}
+
+function actionDictText(bytes, i, fileBytes, extras) {
+  let j = i + 2
+  let depth = 1
+  let type = ''
+  let detail = ''
+  let capture = ''
+  const end = Math.min(bytes.length, i + 200000)
+  while (j < end && depth > 0) {
+    j = skipWs(bytes, j)
+    if (j >= end) break
+    const b = bytes[j]
+    if (b === 0x25) {
+      while (j < bytes.length && bytes[j] !== 0x0a && bytes[j] !== 0x0d) j++
+      continue
+    }
+    if (b === 0x3c && bytes[j + 1] === 0x3c) {
+      depth++
+      j += 2
+      continue
+    }
+    if (b === 0x3e && bytes[j + 1] === 0x3e) {
+      depth--
+      j += 2
+      capture = ''
+      continue
+    }
+    if (b === 0x2f) {
+      const named = readName(bytes, j)
+      j = Math.max(named.next, j + 1)
+      if (capture === 'type') {
+        type = named.name
+        capture = ''
+        continue
+      }
+      if (capture === 'name') {
+        if (!detail) detail = named.name
+        capture = ''
+        continue
+      }
+      if (named.name === 'S') capture = 'type'
+      else if (named.name === 'N') capture = 'name'
+      else if (named.name === 'JS' || named.name === 'URI' || named.name === 'F' || named.name === 'D') capture = named.name
+      else capture = ''
+      continue
+    }
+    if (b === 0x28 || (b === 0x3c && bytes[j + 1] !== 0x3c)) {
+      const read = b === 0x28 ? readLiteral(bytes, j) : readHexString(bytes, j)
+      j = Math.max(read.next, j + 1)
+      const text = read.text.replace(/\0/g, '').trim()
+      if (text && (capture === 'JS' || capture === 'URI' || capture === 'F' || capture === 'D') && !detail) detail = text
+      if (text && capture === 'URI') rememberText(extras.uris, text, 12)
+      capture = ''
+      continue
+    }
+    const ref = readRefToken(bytes, j)
+    if (ref && (capture === 'JS' || capture === 'URI' || capture === 'F' || capture === 'D')) {
+      const at = objectOffset(extras, fileBytes, ref.num, ref.gen)
+      const text = at < 0 ? '' : textFromObject(fileBytes, at).replace(/\0/g, '').trim()
+      if (text && !detail) detail = text
+      if (text && capture === 'URI') rememberText(extras.uris, text, 12)
+      capture = ''
+      j = ref.next
+      continue
+    }
+    if (!isDelim(b)) {
+      while (j < bytes.length && !isDelim(bytes[j])) j++
+    } else j++
+    capture = ''
+  }
+  return (detail || type).replace(/\s+/g, ' ').trim()
+}
+
+function readOpenAction(bytes, i, fileBytes, extras, depth = 0) {
+  if (!bytes || depth > 2) return ''
+  i = skipWs(bytes, i)
+  if (i >= bytes.length) return ''
+  if (bytes[i] === 0x3c && bytes[i + 1] === 0x3c) return actionDictText(bytes, i, fileBytes, extras)
+  const ref = readRefToken(bytes, i)
+  if (ref) {
+    const at = objectOffset(extras, fileBytes, ref.num, ref.gen)
+    if (at < 0) return ''
+    return readOpenAction(fileBytes, at, fileBytes, extras, depth + 1)
+  }
+  if (bytes[i] === 0x2f) return readName(bytes, i).name
+  return ''
+}
+
+function walk(bytes, counts, info, scripts, extras, fileBytes) {
   let i = 0
   let pending = null
   let list = false
@@ -312,6 +531,11 @@ function walk(bytes, counts, info, scripts) {
     }
     if (pending === 'Script') {
       if (scripts.length < 4 && !scripts.includes(clean)) scripts.push(clean)
+      pending = null
+      return
+    }
+    if (pending === 'URI') {
+      rememberText(extras.uris, clean, 12)
       pending = null
       return
     }
@@ -372,6 +596,9 @@ function walk(bytes, counts, info, scripts) {
       if (named.name === 'JS') {
         pending = 'Script'
         list = false
+      } else if (named.name === 'URI') {
+        pending = 'URI'
+        list = false
       } else if (INFO_KEYS.has(named.name)) {
         pending = named.name
         list = false
@@ -379,10 +606,31 @@ function walk(bytes, counts, info, scripts) {
         pending = null
         list = false
       }
+      if (named.name === 'OpenAction') {
+        try {
+          const action = readOpenAction(bytes, named.next, fileBytes, extras)
+          if (action) rememberText(extras.openActions, action, 4)
+        } catch {
+          /* the open-action name is already counted */
+        }
+      }
       i = Math.max(named.next, i + 1)
       continue
     }
     if (!isDelim(b)) {
+      if (pending === 'URI' || pending === 'Script') {
+        const ref = readRefToken(bytes, i)
+        if (ref) {
+          const at = objectOffset(extras, fileBytes, ref.num, ref.gen)
+          const text = readableValue(at < 0 ? '' : textFromObject(fileBytes, at))
+          if (pending === 'URI') rememberText(extras.uris, text, 12)
+          else if (text && scripts.length < 4 && !scripts.includes(text)) scripts.push(text)
+          pending = null
+          list = false
+          i = Math.max(ref.next, i + 1)
+          continue
+        }
+      }
       while (i < bytes.length && !isDelim(bytes[i])) i++
       pending = null
       list = false
@@ -428,11 +676,12 @@ export function inspectPdf(input) {
   const counts = emptyCounts()
   const info = blankInfo()
   const scripts = []
+  const extras = { uris: [], openActions: [], objects: new Map() }
   const bodies = findStreamBodies(bytes)
   let flateScanned = 0
 
   for (const [start, end] of gaps(bytes.length, bodies)) {
-    walk(bytes.subarray(start, end), counts, info, scripts)
+    walk(bytes.subarray(start, end), counts, info, scripts, extras, bytes)
   }
 
   for (const body of bodies) {
@@ -452,7 +701,7 @@ export function inspectPdf(input) {
       throw unread
     }
     flateScanned++
-    walk(inflated, counts, info, scripts)
+    walk(inflated, counts, info, scripts, extras, bytes)
   }
 
   const eofs = countMarker(bytes, '%%EOF')
@@ -485,6 +734,8 @@ export function inspectPdf(input) {
     trailingBytes,
     trailingText,
     scriptTexts: scripts,
+    openActions: extras.openActions,
+    uris: extras.uris,
     names: watched,
     info,
     flateScanned,

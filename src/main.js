@@ -24,6 +24,7 @@ import {
 import { sanitizeJpeg } from './sanitize-jpeg.js'
 import { sanitizePdf } from './sanitize-pdf.js'
 import { previewPdf } from './preview-pdf.js'
+import { allowFileDrag, fileFromDrop } from './drop-file.js'
 
 const fileInput = document.querySelector('#file')
 const drop = document.querySelector('#drop')
@@ -35,10 +36,49 @@ const preview = document.querySelector('#preview')
 const previewCol = document.querySelector('.preview-col')
 const download = document.querySelector('#download')
 const saved = document.querySelector('#saved')
+const progress = document.querySelector('#progress')
+const progressBar = document.querySelector('#progress-bar')
 
 let generation = 0
 let current = null
+let progressShown = 0
 const previewUrls = []
+
+function setProgress(fraction) {
+  const next = Math.max(0, Math.min(1, fraction))
+  const value = Math.max(progressShown, next)
+  progressShown = value
+  progress.hidden = false
+  progressBar.style.width = `${value * 100}%`
+  progress.setAttribute('aria-valuenow', String(Math.round(value * 100)))
+}
+
+function resetProgress() {
+  progressShown = 0
+  progress.hidden = false
+  progressBar.style.width = '0%'
+  progress.setAttribute('aria-valuenow', '0')
+}
+
+function hideProgress() {
+  progress.hidden = true
+  progressBar.style.width = '0%'
+  progress.setAttribute('aria-valuenow', '0')
+  progressShown = 0
+}
+
+function readFileBytes(file, onFraction) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onprogress = (event) => {
+      if (typeof onFraction !== 'function' || !event.lengthComputable || event.total <= 0) return
+      onFraction(event.loaded / event.total)
+    }
+    reader.onload = () => resolve(new Uint8Array(reader.result))
+    reader.onerror = () => reject(reader.error || new Error('This file could not be read.'))
+    reader.readAsArrayBuffer(file)
+  })
+}
 
 function setStatus(text) {
   status.textContent = text
@@ -110,137 +150,170 @@ async function handleFile(file) {
     return
   }
 
-  setStatus(file.name)
-  let bytes
-  try {
-    bytes = new Uint8Array(await file.arrayBuffer())
-  } catch (error) {
-    showStop(file, tabMessage(error))
-    return
-  }
-  if (token !== generation) return
-
-  const id = identify(bytes)
-  if (REFUSALS[id.kind]) {
-    summary.textContent = `${file.name} · ${id.label}`
-    result.hidden = false
-    download.hidden = true
-    previewCol.hidden = true
-    renderItems(report, [{ tone: 'bad', line: `Refused: ${id.label}`, hint: REFUSALS[id.kind] }])
-    setStatus('No download.')
-    return
-  }
-
-  let findings = []
-  let cleaned = null
-  let pageText = ''
-  let mime = 'application/octet-stream'
-  let ext = 'bin'
-  try {
-    if (id.kind === 'pdf') {
-      findings = describePdf(inspectPdf(bytes), file.name)
-      setStatus('Building the PDF')
-      cleaned = await sanitizePdf(bytes)
-      const viewed = await previewPdf(cleaned.bytes)
-      pageText = viewed.text
-      showPreview(viewed.urls.map(remember), pageText)
-      mime = 'application/pdf'
-      ext = 'pdf'
-    } else if (id.kind === 'jpeg') {
-      findings = describeJpeg(inspectJpeg(bytes), file.name)
-      setStatus('Re-encoding the JPEG')
-      cleaned = await sanitizeJpeg(bytes)
-      showPreview(cleaned.previewUrls.map(remember), '')
-      mime = 'image/jpeg'
-      ext = 'jpg'
-    } else if (id.kind === 'png') {
-      const info = inspectPng(bytes)
-      if (info.animated) {
-        throw Object.assign(new Error('This PNG is animated. A still image would drop frames, so there is no download.'), { code: 'refuse' })
-      }
-      findings = describePng(info)
-      setStatus('Re-encoding the PNG')
-      cleaned = await pixelsToPng(bytes, 'image/png')
-      showPreview(cleaned.previewUrls.map(remember), '')
-      mime = 'image/png'
-      ext = 'png'
-    } else if (id.kind === 'gif') {
-      setStatus('Rewriting the GIF')
-      cleaned = sanitizeGif(bytes)
-      findings = describeGif(cleaned.report)
-      const url = URL.createObjectURL(new Blob([cleaned.bytes], { type: 'image/gif' }))
-      showPreview([remember(url)], '')
-      mime = 'image/gif'
-      ext = 'gif'
-    } else if (id.kind === 'webp') {
-      setStatus('Rewriting the WebP')
-      cleaned = sanitizeWebp(bytes)
-      findings = describeWebp(cleaned.report)
-      const url = URL.createObjectURL(new Blob([cleaned.bytes], { type: 'image/webp' }))
-      showPreview([remember(url)], '')
-      mime = 'image/webp'
-      ext = 'webp'
-    } else if (id.kind === 'bmp') {
-      findings = describeBmp()
-      setStatus('Writing a PNG of the bitmap')
-      cleaned = await pixelsToPng(bytes, 'image/bmp')
-      showPreview(cleaned.previewUrls.map(remember), '')
-      mime = 'image/png'
-      ext = 'png'
-    } else {
-      throw Object.assign(new Error(REFUSALS.unknown), { code: 'refuse' })
+  resetProgress()
+  let lastPaint = 0
+  const span = (start, end) => async (fraction = 1) => {
+    const clamped = Math.max(0, Math.min(1, fraction))
+    setProgress(start + (end - start) * clamped)
+    const now = performance.now()
+    if (clamped >= 1 || now - lastPaint >= 48) {
+      lastPaint = now
+      await new Promise((resolve) => requestAnimationFrame(resolve))
     }
-  } catch (error) {
+  }
+
+  try {
+    setStatus(file.name)
+    let bytes
+    try {
+      bytes = await readFileBytes(file, (fraction) => {
+        setProgress(fraction * 0.08)
+      })
+    } catch (error) {
+      showStop(file, tabMessage(error))
+      return
+    }
     if (token !== generation) return
-    summary.textContent = `${file.name} · ${id.label}`
+    await span(0, 0.08)(1)
+
+    const id = identify(bytes)
+    if (REFUSALS[id.kind]) {
+      summary.textContent = `${file.name} · ${id.label}`
+      result.hidden = false
+      download.hidden = true
+      previewCol.hidden = true
+      renderItems(report, [{ tone: 'bad', line: `Refused: ${id.label}`, hint: REFUSALS[id.kind] }])
+      setStatus('No download.')
+      return
+    }
+
+    let findings = []
+    let cleaned = null
+    let pageText = ''
+    let mime = 'application/octet-stream'
+    let ext = 'bin'
+    let checkFrom = 0.85
+    try {
+      if (id.kind === 'pdf') {
+        findings = describePdf(inspectPdf(bytes), file.name)
+        await span(0.08, 0.16)(1)
+        if (token !== generation) return
+        setStatus('Building the PDF')
+        cleaned = await sanitizePdf(bytes, span(0.16, 0.62))
+        const viewed = await previewPdf(cleaned.bytes, span(0.62, 0.92))
+        pageText = viewed.text
+        showPreview(viewed.urls.map(remember), pageText)
+        mime = 'application/pdf'
+        ext = 'pdf'
+        checkFrom = 0.92
+      } else if (id.kind === 'jpeg') {
+        findings = describeJpeg(inspectJpeg(bytes), file.name)
+        await span(0.08, 0.2)(1)
+        if (token !== generation) return
+        setStatus('Re-encoding the JPEG')
+        cleaned = await sanitizeJpeg(bytes)
+        await span(0.2, 0.85)(1)
+        showPreview(cleaned.previewUrls.map(remember), '')
+        mime = 'image/jpeg'
+        ext = 'jpg'
+      } else if (id.kind === 'png') {
+        const info = inspectPng(bytes)
+        if (info.animated) {
+          throw Object.assign(new Error('This PNG is animated. A still image would drop frames, so there is no download.'), { code: 'refuse' })
+        }
+        findings = describePng(info)
+        await span(0.08, 0.2)(1)
+        if (token !== generation) return
+        setStatus('Re-encoding the PNG')
+        cleaned = await pixelsToPng(bytes, 'image/png')
+        await span(0.2, 0.85)(1)
+        showPreview(cleaned.previewUrls.map(remember), '')
+        mime = 'image/png'
+        ext = 'png'
+      } else if (id.kind === 'gif') {
+        setStatus('Rewriting the GIF')
+        cleaned = sanitizeGif(bytes)
+        await span(0.08, 0.85)(1)
+        findings = describeGif(cleaned.report)
+        const url = URL.createObjectURL(new Blob([cleaned.bytes], { type: 'image/gif' }))
+        showPreview([remember(url)], '')
+        mime = 'image/gif'
+        ext = 'gif'
+      } else if (id.kind === 'webp') {
+        setStatus('Rewriting the WebP')
+        cleaned = sanitizeWebp(bytes)
+        await span(0.08, 0.85)(1)
+        findings = describeWebp(cleaned.report)
+        const url = URL.createObjectURL(new Blob([cleaned.bytes], { type: 'image/webp' }))
+        showPreview([remember(url)], '')
+        mime = 'image/webp'
+        ext = 'webp'
+      } else if (id.kind === 'bmp') {
+        findings = describeBmp()
+        setStatus('Writing a PNG of the bitmap')
+        cleaned = await pixelsToPng(bytes, 'image/bmp')
+        await span(0.08, 0.85)(1)
+        showPreview(cleaned.previewUrls.map(remember), '')
+        mime = 'image/png'
+        ext = 'png'
+      } else {
+        throw Object.assign(new Error(REFUSALS.unknown), { code: 'refuse' })
+      }
+    } catch (error) {
+      if (token !== generation) return
+      summary.textContent = `${file.name} · ${id.label}`
+      result.hidden = false
+      download.hidden = true
+      previewCol.hidden = true
+      renderItems(report, [tabMessage(error)])
+      setStatus('No download.')
+      return
+    }
+    if (token !== generation) {
+      releasePreviews()
+      return
+    }
+
+    download.hidden = false
+    previewCol.hidden = false
+    const verification = id.kind === 'pdf'
+      ? verifyPdf(cleaned.bytes, inspectPdf(bytes), bytes)
+      : id.kind === 'jpeg'
+        ? verifyJpeg(cleaned.bytes, inspectJpeg(bytes))
+        : id.kind === 'png' || id.kind === 'bmp'
+          ? verifyPng(cleaned.bytes)
+          : id.kind === 'gif'
+            ? verifyGif(cleaned.bytes)
+            : verifyWebp(cleaned.bytes)
+    await span(checkFrom, 1)(1)
+    summary.textContent = `${file.name} · ${formatBytes(file.size)}`
     result.hidden = false
-    download.hidden = true
-    previewCol.hidden = true
-    renderItems(report, [tabMessage(error)])
-    setStatus('No download.')
-    return
-  }
-  if (token !== generation) {
-    releasePreviews()
-    return
-  }
+    const seconds = ((performance.now() - started) / 1000).toFixed(1)
+    if (!cleaned?.bytes?.length) {
+      findings.push({ tone: 'bad', line: 'No cleaned file', hint: '' })
+      renderItems(report, findings)
+      download.disabled = true
+      setStatus('No download.')
+      return
+    }
+    const leftovers = verification.checks
+      .filter((entry) => !entry.pass)
+      .map((entry) => ({ tone: 'bad', line: entry.label, hint: '' }))
+    renderItems(report, findings.concat(leftovers))
 
-  download.hidden = false
-  previewCol.hidden = false
-  const verification = id.kind === 'pdf'
-    ? verifyPdf(cleaned.bytes, inspectPdf(bytes), bytes)
-    : id.kind === 'jpeg'
-      ? verifyJpeg(cleaned.bytes, inspectJpeg(bytes))
-      : id.kind === 'png' || id.kind === 'bmp'
-        ? verifyPng(cleaned.bytes)
-        : id.kind === 'gif'
-          ? verifyGif(cleaned.bytes)
-          : verifyWebp(cleaned.bytes)
-  summary.textContent = `${file.name} · ${formatBytes(file.size)}`
-  result.hidden = false
-  const seconds = ((performance.now() - started) / 1000).toFixed(1)
-  if (!cleaned?.bytes?.length) {
-    findings.push({ tone: 'bad', line: 'No cleaned file', hint: '' })
-    renderItems(report, findings)
-    download.disabled = true
-    setStatus('No download.')
-    return
+    const name = downloadName(file.name, ext)
+    current = {
+      bytes: cleaned.bytes,
+      name,
+      mime,
+    }
+    download.disabled = false
+    download.textContent = `Download ${name}`
+    summary.textContent = `${file.name} · ${formatBytes(file.size)} → ${formatBytes(cleaned.bytes.length)} · ${seconds}s`
+    setStatus('Ready.')
+  } finally {
+    if (token === generation) hideProgress()
   }
-  const leftovers = verification.checks
-    .filter((entry) => !entry.pass)
-    .map((entry) => ({ tone: 'bad', line: entry.label, hint: '' }))
-  renderItems(report, findings.concat(leftovers))
-
-  const name = downloadName(file.name, ext)
-  current = {
-    bytes: cleaned.bytes,
-    name,
-    mime,
-  }
-  download.disabled = false
-  download.textContent = `Download ${name}`
-  summary.textContent = `${file.name} · ${formatBytes(file.size)} → ${formatBytes(cleaned.bytes.length)} · ${seconds}s`
-  setStatus('Ready.')
 }
 
 function saveCurrent() {
@@ -264,16 +337,36 @@ fileInput.addEventListener('change', () => {
   fileInput.value = ''
 })
 
-drop.addEventListener('dragover', (event) => {
+let dragDepth = 0
+
+document.addEventListener('dragenter', allowFileDrag)
+document.addEventListener('dragover', allowFileDrag)
+document.addEventListener('drop', (event) => {
   event.preventDefault()
+})
+
+drop.addEventListener('dragenter', (event) => {
+  allowFileDrag(event)
+  dragDepth += 1
   drop.classList.add('hot')
 })
-drop.addEventListener('dragleave', () => drop.classList.remove('hot'))
-drop.addEventListener('drop', (event) => {
+drop.addEventListener('dragover', allowFileDrag)
+drop.addEventListener('dragleave', (event) => {
   event.preventDefault()
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) drop.classList.remove('hot')
+})
+drop.addEventListener('drop', (event) => {
+  dragDepth = 0
   drop.classList.remove('hot')
-  const file = event.dataTransfer?.files?.[0]
+  const file = fileFromDrop(event)
   if (file) handleFile(file)
+})
+drop.addEventListener('click', () => fileInput.click())
+drop.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  event.preventDefault()
+  fileInput.click()
 })
 
 download.addEventListener('click', saveCurrent)

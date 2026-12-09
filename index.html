@@ -15,7 +15,7 @@
     </header>
     <main class="stage">
       <div class="intake">
-        <label class="drop" id="drop" for="file">Drop a file</label>
+        <div class="drop" id="drop" tabindex="0" role="button">Drop a file</div>
         <input id="file" type="file" />
         <div class="samples">
           <button type="button" id="sample-pdf">PDF</button>
@@ -23,6 +23,9 @@
         </div>
       </div>
       <p id="status" class="status" role="status"></p>
+      <div id="progress" class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Progress" hidden>
+        <div id="progress-bar"></div>
+      </div>
       <section id="result" class="result" hidden>
         <div class="layout">
           <div class="report-col">
