@@ -1,4 +1,13 @@
+import { inspectJpeg } from './inspect-jpeg.js'
+import { assertPictureSize } from './limits.js'
+
 export async function sanitizeJpeg(bytes) {
+  try {
+    const info = inspectJpeg(bytes)
+    if (info.width && info.height) assertPictureSize(info.width, info.height)
+  } catch (error) {
+    if (error?.code === 'size') throw error
+  }
   const blob = new Blob([bytes], { type: 'image/jpeg' })
   let bitmap
   try {
