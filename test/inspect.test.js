@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument, PDFName, PDFRawStream, PDFString } from 'pdf-lib'
 import { inspectPdf } from '../src/inspect-pdf.js'
 import { inspectJpeg } from '../src/inspect-jpeg.js'
 import { describeJpeg, describePdf, verifyJpeg, verifyPdf } from '../src/report.js'
@@ -64,10 +64,80 @@ test('the same name inside an image stream is not treated as an action', () => {
 test('a clean pdf-lib file passes the download checks', async () => {
   const doc = await PDFDocument.create()
   doc.addPage([200, 200])
-  doc.setProducer('Flat copy')
+  doc.setTitle('')
+  doc.setAuthor('')
+  doc.setSubject('')
+  doc.setKeywords([])
+  doc.setCreator('none')
+  doc.setProducer('none')
+  doc.setCreationDate(new Date('1999-01-01T00:00:00Z'))
+  doc.setModificationDate(new Date('1999-01-01T00:00:00Z'))
   const bytes = await doc.save({ useObjectStreams: false })
   const source = inspectPdf(await buildPdfFixture())
   const verdict = verifyPdf(bytes, source, new Uint8Array())
+  assert.equal(verdict.ok, true, verdict.checks.filter((item) => !item.pass).map((item) => item.label).join('; '))
+})
+
+test('each leftover info field is its own line', async () => {
+  const doc = await PDFDocument.create()
+  doc.addPage([200, 200])
+  doc.setTitle('Only Title ZZQQ')
+  doc.setAuthor('Only Author ZZQQ')
+  const bytes = await doc.save({ useObjectStreams: false })
+  const verdict = verifyPdf(bytes, inspectPdf(bytes), bytes)
+  const lines = verdict.checks.filter((item) => !item.pass).map((item) => item.label)
+  assert.ok(lines.includes('Still contains title'))
+  assert.ok(lines.includes('Still contains author'))
+  assert.equal(lines.some((line) => line.includes(',')), false)
+})
+
+test('sanitized pdf strips info fields copied with the page', async () => {
+  const doc = await PDFDocument.create()
+  const page = doc.addPage([200, 200])
+  doc.setTitle('Trailer Title ZZQQ')
+  doc.setAuthor('Trailer Author ZZQQ')
+  const embedded = doc.context.obj({
+    Title: PDFString.of('Embedded Title ZZQQ'),
+    Author: PDFString.of('Embedded Author ZZQQ'),
+    Creator: PDFString.of('Embedded Creator ZZQQ'),
+    Producer: PDFString.of('Embedded Producer ZZQQ'),
+    Subject: PDFString.of('Embedded Subject ZZQQ'),
+    Keywords: PDFString.of('Embedded Keywords ZZQQ'),
+    CreationDate: PDFString.of('D:20000101120000Z'),
+    ModDate: PDFString.of('D:20000101120001Z'),
+  })
+  page.node.set(PDFName.of('PieceInfo'), doc.context.register(embedded))
+  const xml = new TextEncoder().encode('<?xml version="1.0"?><dc:title>Embedded XMP Title ZZQQ</dc:title><dc:creator>Embedded XMP Creator ZZQQ</dc:creator>')
+  const meta = PDFRawStream.of(doc.context.obj({
+    Type: 'Metadata',
+    Subtype: 'XML',
+    Length: xml.length,
+  }), xml)
+  page.node.set(PDFName.of('Metadata'), doc.context.register(meta))
+  const source = await doc.save({ useObjectStreams: false })
+  const { bytes } = await sanitizePdf(source)
+  const latin = Buffer.from(bytes).toString('latin1')
+  for (const phrase of [
+    'Trailer Title ZZQQ',
+    'Trailer Author ZZQQ',
+    'Embedded Title ZZQQ',
+    'Embedded Author ZZQQ',
+    'Embedded Creator ZZQQ',
+    'Embedded Producer ZZQQ',
+    'Embedded Subject ZZQQ',
+    'Embedded Keywords ZZQQ',
+    'Embedded XMP Title ZZQQ',
+    'Embedded XMP Creator ZZQQ',
+    'D:20000101120000Z',
+    'D:20000101120001Z',
+  ]) {
+    assert.equal(latin.includes(phrase), false, phrase)
+  }
+  const cleaned = inspectPdf(bytes)
+  for (const key of ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer', 'CreationDate', 'ModDate']) {
+    assert.equal(cleaned.info[key], '', key)
+  }
+  const verdict = verifyPdf(bytes, inspectPdf(source), source)
   assert.equal(verdict.ok, true, verdict.checks.filter((item) => !item.pass).map((item) => item.label).join('; '))
 })
 

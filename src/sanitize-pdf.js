@@ -2,8 +2,10 @@ import {
   PDFArray,
   PDFDict,
   PDFDocument,
+  PDFHexString,
   PDFName,
   PDFRef,
+  PDFString,
   EncryptedPDFError,
 } from 'pdf-lib'
 
@@ -150,6 +152,104 @@ function stripAnnots(doc, pageNode) {
   return found
 }
 
+const INFO_KEYS = new Set([
+  'Title',
+  'Author',
+  'Subject',
+  'Keywords',
+  'Creator',
+  'Producer',
+  'CreationDate',
+  'ModDate',
+  'Trapped',
+])
+
+function infoKey(name) {
+  if (!name || typeof name.decodeText !== 'function') return ''
+  return name.decodeText().replace(/^\//, '')
+}
+
+function isInfoKey(name) {
+  const text = infoKey(name)
+  return INFO_KEYS.has(text) || text.startsWith('PTEX.') || text.startsWith('AAPL:')
+}
+
+function blankMetadata(stream) {
+  const dict = stream?.dict
+  if (!dict || !stream.contents) return
+  const type = nameOf(dict.get(PDFName.of('Type')))
+  const subtype = nameOf(dict.get(PDFName.of('Subtype')))
+  if (type !== 'Metadata' && subtype !== 'XML') return
+  stream.contents = new Uint8Array(0)
+  dict.delete(PDFName.of('Filter'))
+  dict.delete(PDFName.of('DecodeParms'))
+}
+
+function dropInfoValue(doc, value) {
+  if (!(value instanceof PDFRef)) return
+  const obj = doc.context.lookup(value)
+  if (obj instanceof PDFString || obj instanceof PDFHexString) {
+    doc.context.delete(value)
+    return
+  }
+  if (!(obj instanceof PDFArray)) return
+  for (let i = 0; i < obj.size(); i++) {
+    const item = obj.get(i)
+    const resolved = item instanceof PDFRef ? doc.context.lookup(item) : item
+    if (!(resolved instanceof PDFString) && !(resolved instanceof PDFHexString)) return
+  }
+  for (let i = 0; i < obj.size(); i++) dropInfoValue(doc, obj.get(i))
+  doc.context.delete(value)
+}
+
+function stripDict(doc, dict, seen) {
+  if (!dict || seen.has(dict)) return
+  seen.add(dict)
+  for (const key of [...dict.keys()]) {
+    if (!isInfoKey(key)) continue
+    dropInfoValue(doc, dict.get(key))
+    dict.delete(key)
+  }
+  for (const key of [...dict.keys()]) {
+    const value = dict.get(key)
+    if (value instanceof PDFDict) stripDict(doc, value, seen)
+    else if (value instanceof PDFArray) stripArray(doc, value, seen)
+    else if (value?.dict instanceof PDFDict) {
+      blankMetadata(value)
+      stripDict(doc, value.dict, seen)
+    }
+  }
+}
+
+function stripArray(doc, array, seen) {
+  if (!array || seen.has(array)) return
+  seen.add(array)
+  for (let i = 0; i < array.size(); i++) {
+    const value = array.get(i)
+    if (value instanceof PDFDict) stripDict(doc, value, seen)
+    else if (value instanceof PDFArray) stripArray(doc, value, seen)
+    else if (value?.dict instanceof PDFDict) {
+      blankMetadata(value)
+      stripDict(doc, value.dict, seen)
+    }
+  }
+}
+
+function stripDocumentInfo(doc) {
+  const seen = new Set()
+  for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFDict) stripDict(doc, obj, seen)
+    else if (obj?.dict instanceof PDFDict) {
+      blankMetadata(obj)
+      stripDict(doc, obj.dict, seen)
+    }
+  }
+  const trailer = doc.context.lookup(doc.context.trailerInfo?.Info)
+  if (trailer instanceof PDFDict) {
+    for (const key of [...trailer.keys()]) trailer.delete(key)
+  }
+}
+
 function refuse(message, code) {
   const error = new Error(message)
   error.code = code
@@ -195,12 +295,7 @@ export async function sanitizePdf(input) {
   const dst = await PDFDocument.create()
   const copied = await dst.copyPages(src, src.getPageIndices())
   for (const page of copied) dst.addPage(page)
-  dst.setTitle('')
-  dst.setAuthor('')
-  dst.setSubject('')
-  dst.setKeywords([])
-  dst.setCreator('Flat copy')
-  dst.setProducer('Flat copy')
+  stripDocumentInfo(dst)
   const saved = await dst.save({ useObjectStreams: false })
   return { bytes: saved, droppedJbig2 }
 }

@@ -219,18 +219,17 @@ async function handleFile(file) {
   summary.textContent = `${file.name} · ${formatBytes(file.size)}`
   result.hidden = false
   const seconds = ((performance.now() - started) / 1000).toFixed(1)
-  if (!verification.ok) {
-    findings.push({
-      tone: 'bad',
-      line: 'Stopped: cleaned file failed its check',
-      hint: verification.checks.filter((entry) => !entry.pass).map((entry) => entry.label).join('; '),
-    })
+  if (!cleaned?.bytes?.length) {
+    findings.push({ tone: 'bad', line: 'No cleaned file', hint: '' })
     renderItems(report, findings)
     download.disabled = true
     setStatus('No download.')
     return
   }
-  renderItems(report, findings)
+  const leftovers = verification.checks
+    .filter((entry) => !entry.pass)
+    .map((entry) => ({ tone: 'bad', line: entry.label, hint: '' }))
+  renderItems(report, findings.concat(leftovers))
 
   const name = downloadName(file.name, ext)
   current = {

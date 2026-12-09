@@ -115,18 +115,26 @@ export function verifyPdf(outBytes, source, sourceBytes) {
   if (source?.names?.AcroForm || source?.names?.XFA) {
     checks.push(check('No form dictionary', out.names.AcroForm === 0 && out.names.XFA === 0))
   }
+  const fields = [
+    ['Title', 'title'],
+    ['Author', 'author'],
+    ['Subject', 'subject'],
+    ['Keywords', 'keywords'],
+    ['Creator', 'creator'],
+    ['Producer', 'producer'],
+    ['CreationDate', 'creation date'],
+    ['ModDate', 'mod date'],
+  ]
   const leaked = []
-  for (const key of ['Title', 'Author', 'Subject', 'Keywords', 'Creator']) {
+  for (const [key, label] of fields) {
     const value = source?.info?.[key]
     if (!value || value.trim().length < 3) continue
     const gone = !asciiIncludes(outBytes, value) && !infoBlob(out.info).includes(value)
-    if (!gone) leaked.push(key.toLowerCase())
+    if (!gone) leaked.push(label)
   }
-  if (source && ['Title', 'Author', 'Subject', 'Keywords', 'Creator'].some((key) => source.info?.[key])) {
-    checks.push(check(
-      leaked.length ? `Still contains ${leaked.join(', ')}` : 'Original document details are not in the download',
-      leaked.length === 0,
-    ))
+  for (const label of leaked) checks.push(check(`Still contains ${label}`, false))
+  if (leaked.length === 0 && fields.some(([key]) => source?.info?.[key] && source.info[key].trim().length >= 3)) {
+    checks.push(check('Original document details are not in the download', true))
   }
   if (sourceBytes && asciiIncludes(sourceBytes, 'fixture script')) {
     checks.push(check('The original script text is not in the download', !asciiIncludes(outBytes, 'fixture script')))

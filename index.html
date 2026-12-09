@@ -42,7 +42,7 @@
         <div class="science-body">
           <h2>This tab</h2>
           <ul>
-            <li>The file stays in this browser tab and is not uploaded. A download is offered only after the cleaned bytes are read again and the removed items are gone. If the tab cannot hold the file, there is no download.</li>
+            <li>The file stays in this browser tab and is not uploaded. The cleaned file is read again. Anything still there is listed on its own line, and the download stays available. If there is no cleaned file, there is no download.</li>
           </ul>
           <h2>PDF</h2>
           <ul>
@@ -52,7 +52,7 @@
             <li>Deletes file-attachment, rich-media, movie, sound, screen, 3D, printer-mark, trap-net, and watermark annotations. Stops an attached file or a player stored in the PDF.</li>
             <li>Deletes the AcroForm dictionary and widget annotations. Stops scripted form behavior. Text already drawn on the page stays.</li>
             <li>Deletes JBIG2 image objects from page resources. Stops the JBIG2 decoder class of bugs, including CVE-2021-30860. Other pictures inside the PDF stay.</li>
-            <li>Writes a new file. Document info, the metadata stream, bytes after the end marker, and objects nothing points to are not copied.</li>
+            <li>Writes a new file. Document info, the metadata stream, bytes after the end marker, and objects nothing points to are not copied. Info fields that ride along with a page are cleared.</li>
             <li>Copies page content and fonts. Text stays selectable. Text drawn on the page is kept, including text you cannot see.</li>
           </ul>
           <h2>JPEG</h2>
