@@ -72,27 +72,7 @@ async function runCase(page, { input, fileName, expectText, pixel, verify }) {
     return image && image.complete && image.naturalWidth > 0
   })
   let selected = ''
-  if (pixel?.select) {
-    await page.waitForFunction((phrase) => {
-      const node = document.querySelector('#page-text')
-      return node && node.textContent.includes(phrase)
-    }, {}, pixel.select)
-    await page.evaluate(() => {
-      document.querySelector('#page-text')?.scrollIntoView({ block: 'center' })
-    })
-    await page.evaluate(() => {
-      const node = document.querySelector('#page-text')
-      const range = document.createRange()
-      range.selectNodeContents(node)
-      const selection = window.getSelection()
-      selection.removeAllRanges()
-      selection.addRange(range)
-    })
-    selected = await page.evaluate(() => window.getSelection().toString())
-    if (!selected.includes(pixel.select)) {
-      throw new Error(`selection was “${selected}”`)
-    }
-  } else if (pixel) {
+  if (pixel && !pixel.select) {
     const pixelValue = await samplePixel(page, pixel.x, pixel.y)
     assertRed(pixelValue, fileName)
   }
@@ -100,7 +80,7 @@ async function runCase(page, { input, fileName, expectText, pixel, verify }) {
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }))
     await delay(900)
     await page.evaluate(() => {
-      document.querySelector('#page-text, #preview')?.scrollIntoView({ behavior: 'instant', block: 'center' })
+      document.querySelector('#preview')?.scrollIntoView({ behavior: 'instant', block: 'center' })
     })
     await delay(1200)
   }

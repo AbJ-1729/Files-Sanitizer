@@ -11,44 +11,57 @@ function canvasToPng(canvas) {
   })
 }
 
+async function drawPage(pdf, index) {
+  const page = await pdf.getPage(index)
+  const base = page.getViewport({ scale: 1 })
+  const scale = Math.min(1.35, 480 / Math.max(base.width, 1))
+  const viewport = page.getViewport({ scale })
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.floor(viewport.width))
+  canvas.height = Math.max(1, Math.floor(viewport.height))
+  const context = canvas.getContext('2d', { alpha: false })
+  context.fillStyle = '#ffffff'
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  await page.render({ canvasContext: context, viewport }).promise
+  const blob = await canvasToPng(canvas)
+  page.cleanup?.()
+  return URL.createObjectURL(blob)
+}
+
 export async function previewPdf(input, onProgress) {
   const data = new Uint8Array(input)
   const task = getDocument({ data, isEvalSupported: false })
   const pdf = await task.promise
-  const urls = []
-  const lines = []
-  try {
-    const count = pdf.numPages
-    for (let index = 1; index <= count; index++) {
-      const page = await pdf.getPage(index)
-      const base = page.getViewport({ scale: 1 })
-      const scale = Math.min(1.35, 480 / Math.max(base.width, 1))
-      const viewport = page.getViewport({ scale })
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.max(1, Math.floor(viewport.width))
-      canvas.height = Math.max(1, Math.floor(viewport.height))
-      const context = canvas.getContext('2d', { alpha: false })
-      context.fillStyle = '#ffffff'
-      context.fillRect(0, 0, canvas.width, canvas.height)
-      await page.render({ canvasContext: context, viewport }).promise
-      const blob = await canvasToPng(canvas)
-      urls.push(URL.createObjectURL(blob))
-      const content = await page.getTextContent()
-      let text = ''
-      for (const item of content.items) {
-        text += item.str || ''
-        if (item.hasEOL) text += '\n'
-      }
-      lines.push(text.trim())
-      page.cleanup?.()
-      if (typeof onProgress === 'function') await onProgress(index / count)
+  const cache = new Map()
+  let closed = false
+
+  async function page(index) {
+    if (closed) return ''
+    if (cache.has(index)) return cache.get(index)
+    const url = await drawPage(pdf, index)
+    if (closed) {
+      URL.revokeObjectURL(url)
+      return ''
     }
-  } finally {
-    try {
-      await task.destroy?.()
-    } catch {
-      /* preview already has its pixels and text */
-    }
+    cache.set(index, url)
+    return url
   }
-  return { urls, text: lines.filter(Boolean).join('\n\n') }
+
+  function close() {
+    if (closed) return
+    closed = true
+    for (const url of cache.values()) URL.revokeObjectURL(url)
+    cache.clear()
+    task.destroy?.().catch(() => {})
+  }
+
+  try {
+    if (pdf.numPages > 0) await page(1)
+    if (typeof onProgress === 'function') await onProgress(1)
+  } catch (error) {
+    close()
+    throw error
+  }
+
+  return { count: pdf.numPages, page, close }
 }

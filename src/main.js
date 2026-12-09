@@ -42,6 +42,7 @@ const progressBar = document.querySelector('#progress-bar')
 let generation = 0
 let current = null
 let progressShown = 0
+let pdfSession = null
 const previewUrls = []
 
 function setProgress(fraction) {
@@ -88,6 +89,9 @@ function releasePreviews() {
   for (const url of previewUrls) URL.revokeObjectURL(url)
   previewUrls.length = 0
   preview.replaceChildren()
+  const session = pdfSession
+  pdfSession = null
+  session?.close()
 }
 
 function renderItems(list, items) {
@@ -101,7 +105,7 @@ function renderItems(list, items) {
   }
 }
 
-function showPreview(urls, text) {
+function showPreview(urls) {
   preview.replaceChildren()
   urls.forEach((url, index) => {
     const image = document.createElement('img')
@@ -109,12 +113,49 @@ function showPreview(urls, text) {
     image.alt = urls.length === 1 ? 'Cleaned page' : `Cleaned page ${index + 1}`
     preview.append(image)
   })
-  if (text) {
-    const block = document.createElement('p')
-    block.id = 'page-text'
-    block.textContent = text
-    preview.append(block)
+}
+
+function showPdfPages(session) {
+  pdfSession = session
+  const image = document.createElement('img')
+  image.alt = 'Cleaned page'
+  const nav = document.createElement('div')
+  nav.className = 'page-nav'
+  const prev = document.createElement('button')
+  prev.type = 'button'
+  prev.textContent = 'Previous'
+  const label = document.createElement('span')
+  const next = document.createElement('button')
+  next.type = 'button'
+  next.textContent = 'Next'
+  nav.append(prev, label, next)
+  nav.hidden = session.count < 2
+  preview.replaceChildren(nav, image)
+
+  let index = 1
+  async function go(nextIndex) {
+    if (pdfSession !== session) return
+    if (nextIndex < 1 || nextIndex > session.count) return
+    index = nextIndex
+    label.textContent = `Page ${index} of ${session.count}`
+    prev.disabled = true
+    next.disabled = true
+    const request = index
+    const url = await session.page(request)
+    if (pdfSession !== session || request !== index || !url) return
+    image.src = url
+    image.alt = `Cleaned page ${request}`
+    prev.disabled = index <= 1
+    next.disabled = index >= session.count
   }
+
+  prev.addEventListener('click', () => {
+    go(index - 1)
+  })
+  next.addEventListener('click', () => {
+    go(index + 1)
+  })
+  return go(1)
 }
 
 function formatBytes(size) {
@@ -189,7 +230,6 @@ async function handleFile(file) {
 
     let findings = []
     let cleaned = null
-    let pageText = ''
     let mime = 'application/octet-stream'
     let ext = 'bin'
     let checkFrom = 0.85
@@ -201,8 +241,11 @@ async function handleFile(file) {
         setStatus('Building the PDF')
         cleaned = await sanitizePdf(bytes, span(0.16, 0.62))
         const viewed = await previewPdf(cleaned.bytes, span(0.62, 0.92))
-        pageText = viewed.text
-        showPreview(viewed.urls.map(remember), pageText)
+        if (token !== generation) {
+          viewed.close()
+          return
+        }
+        await showPdfPages(viewed)
         mime = 'application/pdf'
         ext = 'pdf'
         checkFrom = 0.92
@@ -213,7 +256,7 @@ async function handleFile(file) {
         setStatus('Re-encoding the JPEG')
         cleaned = await sanitizeJpeg(bytes)
         await span(0.2, 0.85)(1)
-        showPreview(cleaned.previewUrls.map(remember), '')
+        showPreview(cleaned.previewUrls.map(remember))
         mime = 'image/jpeg'
         ext = 'jpg'
       } else if (id.kind === 'png') {
@@ -227,7 +270,7 @@ async function handleFile(file) {
         setStatus('Re-encoding the PNG')
         cleaned = await pixelsToPng(bytes, 'image/png')
         await span(0.2, 0.85)(1)
-        showPreview(cleaned.previewUrls.map(remember), '')
+        showPreview(cleaned.previewUrls.map(remember))
         mime = 'image/png'
         ext = 'png'
       } else if (id.kind === 'gif') {
@@ -236,7 +279,7 @@ async function handleFile(file) {
         await span(0.08, 0.85)(1)
         findings = describeGif(cleaned.report)
         const url = URL.createObjectURL(new Blob([cleaned.bytes], { type: 'image/gif' }))
-        showPreview([remember(url)], '')
+        showPreview([remember(url)])
         mime = 'image/gif'
         ext = 'gif'
       } else if (id.kind === 'webp') {
@@ -245,7 +288,7 @@ async function handleFile(file) {
         await span(0.08, 0.85)(1)
         findings = describeWebp(cleaned.report)
         const url = URL.createObjectURL(new Blob([cleaned.bytes], { type: 'image/webp' }))
-        showPreview([remember(url)], '')
+        showPreview([remember(url)])
         mime = 'image/webp'
         ext = 'webp'
       } else if (id.kind === 'bmp') {
@@ -253,7 +296,7 @@ async function handleFile(file) {
         setStatus('Writing a PNG of the bitmap')
         cleaned = await pixelsToPng(bytes, 'image/bmp')
         await span(0.08, 0.85)(1)
-        showPreview(cleaned.previewUrls.map(remember), '')
+        showPreview(cleaned.previewUrls.map(remember))
         mime = 'image/png'
         ext = 'png'
       } else {

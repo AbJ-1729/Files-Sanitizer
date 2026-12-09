@@ -146,23 +146,35 @@ ul { list-style: none; padding: 0; margin: 0; }
 
 #preview { display: grid; gap: 12px; }
 
+.page-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.page-nav button {
+  border: 0;
+  background: transparent;
+  color: var(--action);
+  font-weight: 700;
+  padding: 8px 0;
+  cursor: pointer;
+}
+
+.page-nav button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.page-nav span { font-weight: 700; }
+
 #preview img {
   width: 100%;
   height: auto;
   background: white;
   border: 2px solid var(--ink);
 }
-
-#page-text {
-  margin: 0;
-  white-space: pre-wrap;
-  line-height: 1.45;
-  user-select: text;
-  cursor: text;
-  font-weight: 700;
-}
-
-#page-text::selection { background: #ffe14a; }
 
 .science {
   margin: 28px 0 40px;
