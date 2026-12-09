@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flat copy</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="theme-color" content="#3a2bff" />
+    <link rel="icon" href="./icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  </head>
+  <body>
+    <header class="top">
+      <h1>Flat copy</h1>
+    </header>
+    <main class="stage">
+      <div class="intake">
+        <label class="drop" id="drop" for="file">Drop a file</label>
+        <input id="file" type="file" />
+        <div class="samples">
+          <button type="button" id="sample-pdf">PDF</button>
+          <button type="button" id="sample-jpeg">JPEG</button>
+        </div>
+      </div>
+      <p id="status" class="status" role="status"></p>
+      <section id="result" class="result" hidden>
+        <div class="layout">
+          <div class="report-col">
+            <p id="summary" class="summary"></p>
+            <ul id="report"></ul>
+            <button type="button" id="download" disabled>Download cleaned file</button>
+            <p id="saved" class="saved" hidden></p>
+          </div>
+          <div class="preview-col">
+            <h2>Cleaned file</h2>
+            <div id="preview"></div>
+          </div>
+        </div>
+      </section>
+      <details id="science" class="science">
+        <summary>What this checks</summary>
+        <div class="science-body">
+          <h2>This tab</h2>
+          <ul>
+            <li>The file stays in this browser tab and is not uploaded. A download is offered only after the cleaned bytes are read again and the removed items are gone. If the tab cannot hold the file, there is no download.</li>
+          </ul>
+          <h2>PDF</h2>
+          <ul>
+            <li>Deletes the open action and the JavaScript name tree. Stops a script that runs when the file opens.</li>
+            <li>Deletes additional-action dictionaries on the catalog, pages, and annotations. Stops actions on open, close, print, save, or a click.</li>
+            <li>Deletes Launch, SubmitForm, ImportData, GoToR, GoToE, URI, RichMedia, Movie, Sound, Rendition, Hide, ResetForm, Trans, SetOCGState, GoTo3DView, and Named actions. Stops program launch, form data leaving the machine, and links that open another file or site.</li>
+            <li>Deletes file-attachment, rich-media, movie, sound, screen, 3D, printer-mark, trap-net, and watermark annotations. Stops an attached file or a player stored in the PDF.</li>
+            <li>Deletes the AcroForm dictionary and widget annotations. Stops scripted form behavior. Text already drawn on the page stays.</li>
+            <li>Deletes JBIG2 image objects from page resources. Stops the JBIG2 decoder class of bugs, including CVE-2021-30860. Other pictures inside the PDF stay.</li>
+            <li>Writes a new file. Document info, the metadata stream, bytes after the end marker, and objects nothing points to are not copied.</li>
+            <li>Copies page content and fonts. Text stays selectable. Text drawn on the page is kept, including text you cannot see.</li>
+          </ul>
+          <h2>JPEG</h2>
+          <ul>
+            <li>Decodes the picture and encodes a new JPEG. EXIF, GPS, XMP, comments, Photoshop blocks, color profiles, and bytes after the end marker are not in the new file.</li>
+            <li>A mark that is part of the picture can remain.</li>
+          </ul>
+          <h2>PNG</h2>
+          <ul>
+            <li>Decodes a still PNG and writes a new PNG. Text chunks, EXIF, color profiles, time chunks, and bytes after IEND are not copied.</li>
+            <li>Animated PNGs are refused. A still image would drop frames.</li>
+          </ul>
+          <h2>GIF</h2>
+          <ul>
+            <li>Drops comment blocks, plain-text extensions, and application blocks other than a standard 19-byte Netscape loop block. Drops bytes after the trailer.</li>
+            <li>Keeps frames and graphic-control blocks. Pixel data is not re-encoded, so data hidden in the pixels remains.</li>
+          </ul>
+          <h2>WebP</h2>
+          <ul>
+            <li>Keeps only VP8, VP8L, VP8X, ALPH, ANIM, and ANMF chunks. Drops EXIF, XMP, and any other chunk, plus bytes after the container.</li>
+            <li>Pixel data is not re-encoded.</li>
+          </ul>
+          <h2>BMP</h2>
+          <ul>
+            <li>If the browser decodes the BMP, the download is a PNG of those pixels. The BMP header is not copied. If decoding fails, there is no download.</li>
+          </ul>
+          <h2>Refused</h2>
+          <ul>
+            <li>Word, Excel, and PowerPoint files, zip archives, and OLE compound files are recognized and refused. This app does not rebuild them.</li>
+            <li>Windows, ELF, and Mach-O programs are refused.</li>
+            <li>SVG and HTML are refused. They can contain scripts, and this app does not rebuild markup.</li>
+            <li>Audio and video containers, including other RIFF files and ftyp media, are refused.</li>
+            <li>Anything else is refused. There is no download that pretends to be clean.</li>
+          </ul>
+        </div>
+      </details>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

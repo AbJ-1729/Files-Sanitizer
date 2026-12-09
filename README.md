@@ -1,0 +1,1 @@
+Cleans a PDF, JPEG, PNG, GIF, WebP, or BMP in the browser. Other The file is not uploaded.
