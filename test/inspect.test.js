@@ -59,8 +59,19 @@ test('open action and web link keep their text', async () => {
   assert.equal(action.line, 'Removed open action: Print')
   assert.equal(action.hint, '')
   assert.ok(linkLine, items.map((item) => item.line).join(' | '))
-  assert.match(linkLine.line, /^Removed web link: https:\/\/example.com\/a+…$/)
-  assert.equal(linkLine.hint, longUrl)
+  assert.equal(linkLine.line, 'Removed web link')
+  assert.equal(linkLine.href, longUrl)
+})
+
+test('only an http or https address is a web link', () => {
+  const items = describePdf({
+    names: { URI: 2, OpenAction: 0 },
+    info: {},
+    uris: ['https://example.com/papers/1', 'javascript:alert(1)'],
+  }).filter((item) => item.line === 'Removed web link')
+  assert.equal(items.length, 2)
+  assert.equal(items[0].href, 'https://example.com/papers/1')
+  assert.equal(items[1].href, undefined)
 })
 
 test('pdf rebuild reports progress as each step finishes', async () => {

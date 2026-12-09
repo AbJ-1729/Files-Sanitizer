@@ -15,6 +15,7 @@ import {
   describePdf,
   describePng,
   describeWebp,
+  httpHref,
   verifyGif,
   verifyJpeg,
   verifyPdf,
@@ -101,6 +102,15 @@ function renderItems(list, items) {
     li.className = `item ${entry.tone || 'removed'}`
     li.textContent = entry.line || entry.title || ''
     if (entry.hint) li.title = entry.hint
+    const href = httpHref(entry.href)
+    if (href) {
+      const anchor = document.createElement('a')
+      anchor.href = href
+      anchor.target = '_blank'
+      anchor.rel = 'noopener'
+      anchor.textContent = href
+      li.append(anchor)
+    }
     list.append(li)
   }
 }

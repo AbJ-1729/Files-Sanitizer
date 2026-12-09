@@ -29,6 +29,16 @@ function removedValue(label, value) {
   return removed(`${label}: ${shown}`, hint)
 }
 
+export function httpHref(value) {
+  try {
+    const url = new URL(String(value).trim())
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    return url.href
+  } catch {
+    return ''
+  }
+}
+
 export function describePdf(report) {
   const items = []
   const names = report.names
@@ -53,7 +63,12 @@ export function describePdf(report) {
   if (names.GoToR || names.GoToE) items.push(removed('Removed link to another file'))
   const links = report.uris || []
   if (links.length) {
-    for (const url of links) items.push(removedValue('Removed web link', url))
+    for (const url of links) {
+      const item = removed('Removed web link')
+      const href = httpHref(url)
+      if (href) item.href = href
+      items.push(item)
+    }
   } else if (names.URI) items.push(removed('Removed web link'))
   if (names.RichMedia || names.RichMediaExecute || names.Movie || names.Sound) items.push(removed('Removed embedded media'))
   if (names.XFA) items.push(removed('Removed XFA form'))
