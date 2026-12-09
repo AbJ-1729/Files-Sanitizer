@@ -20,7 +20,7 @@ test('identify names the containers this app treats differently', () => {
   assert.equal(identify(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>')).kind, 'svg')
 })
 
-test('gif rebuild drops comments and trailing bytes and keeps the image block', () => {
+test('gif rebuild drops comments and trailing bytes and keeps the image block', async () => {
   const base = Uint8Array.from([
     0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00,
     0xff, 0xff, 0xff, 0x00, 0x00, 0x00,
@@ -32,7 +32,8 @@ test('gif rebuild drops comments and trailing bytes and keeps the image block', 
   const before = inspectGif(dirty)
   assert.equal(before.comments, 1)
   assert.equal(before.trailing, 5)
-  const { bytes } = sanitizeGif(dirty)
+  const { bytes, report } = await sanitizeGif(dirty)
+  assert.deepEqual(report.fastFrames, [{ index: 1, delay: 0 }])
   const after = inspectGif(bytes)
   assert.equal(after.comments, 0)
   assert.equal(after.trailing, 0)
@@ -41,7 +42,7 @@ test('gif rebuild drops comments and trailing bytes and keeps the image block', 
   assert.equal(new TextDecoder().decode(bytes.subarray(0, 6)), 'GIF89a')
 })
 
-test('webp rebuild drops an EXIF chunk and keeps the picture chunk', () => {
+test('webp rebuild drops an EXIF chunk and keeps the picture chunk', async () => {
   const vp8 = concat([
     new TextEncoder().encode('VP8 '),
     putU32le(4),
@@ -60,12 +61,26 @@ test('webp rebuild drops an EXIF chunk and keeps the picture chunk', () => {
   ])
   const before = inspectWebp(file)
   assert.ok(before.dropped.includes('EXIF'))
-  const { bytes } = sanitizeWebp(file)
-  const after = inspectWebp(bytes)
-  assert.deepEqual(after.dropped, [])
-  assert.equal(after.trailing, 0)
-  assert.equal(after.chunks.length, 1)
-  assert.equal(after.chunks[0].tag, 'VP8 ')
+  await assert.rejects(() => sanitizeWebp(file), /no download/)
+})
+
+test('an oversized WebP is refused before it is decoded', async () => {
+  const vp8x = concat([
+    new TextEncoder().encode('VP8X'),
+    putU32le(10),
+    new Uint8Array(4),
+    Uint8Array.from([0xff, 0xff, 0x7f]),
+    Uint8Array.from([0xff, 0xff, 0x7f]),
+  ])
+  const body = concat([new TextEncoder().encode('WEBP'), vp8x])
+  const file = concat([
+    new TextEncoder().encode('RIFF'),
+    putU32le(body.length),
+    body,
+  ])
+  const info = inspectWebp(file)
+  assert.ok(info.width > 8192)
+  await assert.rejects(() => sanitizeWebp(file), /too large/)
 })
 
 test('png inspection sees a text chunk and trailing bytes', () => {

@@ -1,4 +1,6 @@
 import { ascii } from './bin.js'
+import { decodeGif, encodeGif } from './gif-pixels.js'
+import { assertPictureSize, raiseDelays } from './limits.js'
 
 function readSubBlocks(bytes, offset) {
   let i = offset
@@ -115,56 +117,19 @@ export function inspectGif(input) {
   }
 }
 
-export function sanitizeGif(input) {
+export async function sanitizeGif(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input)
   const report = inspectGif(bytes)
-  const packed = bytes[10]
-  const gct = (packed & 0x80) ? 3 * (1 << ((packed & 7) + 1)) : 0
-  const headEnd = 13 + gct
-  const parts = [bytes.subarray(0, headEnd)]
-  let i = headEnd
-  while (i < bytes.length) {
-    const marker = bytes[i]
-    if (marker === 0x3b) {
-      parts.push(bytes.subarray(i, i + 1))
-      break
-    }
-    if (marker === 0x2c) {
-      const start = i
-      const local = bytes[i + 9]
-      let next = i + 10
-      if (local & 0x80) next += 3 * (1 << ((local & 7) + 1))
-      next += 1
-      const sub = readSubBlocks(bytes, next)
-      parts.push(bytes.subarray(start, sub.next))
-      i = sub.next
-      continue
-    }
-    if (marker === 0x21) {
-      const label = bytes[i + 1]
-      const sub = readSubBlocks(bytes, i + 2)
-      const block = bytes.subarray(i, sub.next)
-      const keep = label === 0xf9 || (label === 0xff && isNetscapeLoop(block))
-      if (keep) parts.push(block)
-      i = sub.next
-      continue
-    }
-    const error = new Error('This GIF could not be rebuilt. There is no download.')
-    error.code = 'parse'
+  const width = bytes[6] | (bytes[7] << 8)
+  const height = bytes[8] | (bytes[9] << 8)
+  assertPictureSize(width, height)
+  if (report.frames * width * height > 16_000_000) {
+    const error = new Error('This picture is too large. There is no download.')
+    error.code = 'size'
     throw error
   }
-  if (!report.trailerFound) {
-    const error = new Error('This GIF has no end marker. There is no download.')
-    error.code = 'parse'
-    throw error
-  }
-  let size = 0
-  for (const part of parts) size += part.length
-  const out = new Uint8Array(size)
-  let offset = 0
-  for (const part of parts) {
-    out.set(part, offset)
-    offset += part.length
-  }
-  return { bytes: out, report }
+  const decoded = decodeGif(bytes)
+  const timed = raiseDelays(decoded.frames)
+  const out = encodeGif(decoded.width, decoded.height, timed.frames)
+  return { bytes: out, report: { ...report, fastFrames: timed.fastFrames, frames: timed.frames.length } }
 }
