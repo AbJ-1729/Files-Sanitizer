@@ -16,6 +16,7 @@ import {
   describePng,
   describeWebp,
   httpHref,
+  textProblem,
   verifyGif,
   verifyJpeg,
   verifyPdf,
@@ -115,12 +116,18 @@ function renderItems(list, items) {
   }
 }
 
-function showPreview(urls) {
+function showPreview(urls, captions = []) {
   preview.replaceChildren()
   urls.forEach((url, index) => {
+    if (captions[index]) {
+      const caption = document.createElement('p')
+      caption.className = 'ground'
+      caption.textContent = captions[index]
+      preview.append(caption)
+    }
     const image = document.createElement('img')
     image.src = url
-    image.alt = urls.length === 1 ? 'Cleaned page' : `Cleaned page ${index + 1}`
+    image.alt = captions[index] || (urls.length === 1 ? 'Cleaned page' : `Cleaned page ${index + 1}`)
     preview.append(image)
   })
 }
@@ -256,6 +263,29 @@ async function handleFile(file) {
           return
         }
         await showPdfPages(viewed)
+        for (const note of cleaned.notes || []) findings.push({ tone: 'removed', line: note })
+        if (cleaned.removedInvoice) findings.push({ tone: 'removed', line: 'Removed embedded invoice' })
+        if (cleaned.droppedJpx) findings.push({ tone: 'removed', line: 'Removed JPEG 2000 image' })
+        if (cleaned.droppedPs) findings.push({ tone: 'removed', line: 'Removed PostScript image' })
+        const second = inspectPdf(cleaned.bytes)
+        const problem = textProblem({
+          preview: viewed.text,
+          literals: second.literals,
+          invisible: second.invisible,
+          outside: viewed.outside,
+          bidi: viewed.bidi || second.bidi,
+        })
+        if (problem) {
+          findings.push({ tone: 'bad', line: problem })
+          summary.textContent = `${file.name} · ${id.label}`
+          result.hidden = false
+          download.hidden = false
+          download.disabled = true
+          previewCol.hidden = false
+          renderItems(report, findings)
+          setStatus('No download.')
+          return
+        }
         mime = 'application/pdf'
         ext = 'pdf'
         checkFrom = 0.92
@@ -278,14 +308,14 @@ async function handleFile(file) {
         await span(0.08, 0.2)(1)
         if (token !== generation) return
         setStatus('Re-encoding the PNG')
-        cleaned = await pixelsToPng(bytes, 'image/png')
+        cleaned = await pixelsToPng(bytes, 'image/png', { grounds: true })
         await span(0.2, 0.85)(1)
-        showPreview(cleaned.previewUrls.map(remember))
+        showPreview(cleaned.previewUrls.map(remember), cleaned.grounds)
         mime = 'image/png'
         ext = 'png'
       } else if (id.kind === 'gif') {
         setStatus('Rewriting the GIF')
-        cleaned = sanitizeGif(bytes)
+        cleaned = await sanitizeGif(bytes)
         await span(0.08, 0.85)(1)
         findings = describeGif(cleaned.report)
         const url = URL.createObjectURL(new Blob([cleaned.bytes], { type: 'image/gif' }))
@@ -294,13 +324,20 @@ async function handleFile(file) {
         ext = 'gif'
       } else if (id.kind === 'webp') {
         setStatus('Rewriting the WebP')
-        cleaned = sanitizeWebp(bytes)
+        cleaned = await sanitizeWebp(bytes)
         await span(0.08, 0.85)(1)
         findings = describeWebp(cleaned.report)
-        const url = URL.createObjectURL(new Blob([cleaned.bytes], { type: 'image/webp' }))
-        showPreview([remember(url)])
+        showPreview(cleaned.previewUrls.map(remember), cleaned.grounds)
         mime = 'image/webp'
         ext = 'webp'
+      } else if (id.kind === 'avif' || id.kind === 'heic') {
+        findings = [{ tone: 'removed', line: `Removed ${id.label} container` }]
+        setStatus('Writing a PNG of the picture')
+        cleaned = await pixelsToPng(bytes, id.kind === 'avif' ? 'image/avif' : 'image/heic', { grounds: true })
+        await span(0.08, 0.85)(1)
+        showPreview(cleaned.previewUrls.map(remember), cleaned.grounds)
+        mime = 'image/png'
+        ext = 'png'
       } else if (id.kind === 'bmp') {
         findings = describeBmp()
         setStatus('Writing a PNG of the bitmap')

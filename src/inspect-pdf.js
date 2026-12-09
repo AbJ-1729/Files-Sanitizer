@@ -1,4 +1,4 @@
-import { inflate } from 'pako'
+import { cappedInflate, MAX_STREAM, tooLarge } from './limits.js'
 
 const INFO_KEYS = new Set([
   'Title',
@@ -28,6 +28,7 @@ const WATCHED = [
   'EmbeddedFiles',
   'EmbeddedFile',
   'JBIG2Decode',
+  'JPXDecode',
   'Encrypt',
   'ObjStm',
   'AcroForm',
@@ -157,6 +158,7 @@ function findStreamBodies(bytes) {
       continue
     }
     const len = Number(lens[lens.length - 1][1])
+    if (Number.isFinite(len) && len > MAX_STREAM) throw tooLarge('stream')
     if (!Number.isFinite(len) || len < 0 || p + len > bytes.length) {
       from = at + token.length
       continue
@@ -317,6 +319,30 @@ function readableValue(value) {
   return clean.length > 4000 ? clean.slice(0, 4000) : clean
 }
 
+const BIDI = /[\u202A-\u202E\u2066-\u2069]/
+
+function noteLiteral(extras, value) {
+  if (!extras) return
+  if (BIDI.test(value)) extras.bidi = true
+  const clean = readableValue(value)
+  if (!clean || clean.length < 4) return
+  let letters = 0
+  for (let i = 0; i < clean.length; i++) {
+    const code = clean.charCodeAt(i)
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) letters += 1
+  }
+  if (letters / clean.length < 0.6) return
+  if (!/^[A-Za-z0-9 .,:'"!?()/-]+$/.test(clean)) return
+  rememberText(extras.literals, clean, 40)
+}
+
+function noteInvisible(bytes, extras) {
+  const limit = Math.min(bytes.length, 250000)
+  let text = ''
+  for (let i = 0; i < limit; i++) text += String.fromCharCode(bytes[i])
+  if (/\b3\s+Tr\b/.test(text)) extras.invisible = true
+}
+
 function rememberText(list, value, limit) {
   const clean = readableValue(value)
   if (!clean || list.includes(clean) || list.length >= limit) return
@@ -420,7 +446,7 @@ function textFromObject(bytes, i) {
   let data = bytes.subarray(p, p + length)
   if (flate) {
     try {
-      data = inflate(data)
+      data = cappedInflate(data)
     } catch {
       return ''
     }
@@ -559,12 +585,14 @@ function walk(bytes, counts, info, scripts, extras, fileBytes) {
     }
     if (b === 0x28) {
       const lit = readLiteral(bytes, i)
+      noteLiteral(extras, lit.text)
       takeString(lit.text)
       i = Math.max(lit.next, i + 1)
       continue
     }
     if (b === 0x3c && bytes[i + 1] !== 0x3c) {
       const hex = readHexString(bytes, i)
+      noteLiteral(extras, hex.text)
       takeString(hex.text)
       i = Math.max(hex.next, i + 1)
       continue
@@ -676,19 +704,21 @@ export function inspectPdf(input) {
   const counts = emptyCounts()
   const info = blankInfo()
   const scripts = []
-  const extras = { uris: [], openActions: [], objects: new Map() }
+  const extras = { uris: [], openActions: [], objects: new Map(), literals: [], bidi: false, invisible: false }
   const bodies = findStreamBodies(bytes)
   let flateScanned = 0
 
   for (const [start, end] of gaps(bytes.length, bodies)) {
-    walk(bytes.subarray(start, end), counts, info, scripts, extras, bytes)
+    const slice = bytes.subarray(start, end)
+    noteInvisible(slice, extras)
+    walk(slice, counts, info, scripts, extras, bytes)
   }
 
   for (const body of bodies) {
     if (!body.flate || body.image) continue
     let inflated
     try {
-      inflated = inflate(bytes.subarray(body.start, body.end))
+      inflated = cappedInflate(bytes.subarray(body.start, body.end))
     } catch (error) {
       const text = `${error?.name || ''} ${error?.message || ''}`
       if (error?.name === 'RangeError' || /memory|allocation|array buffer/i.test(text)) {
@@ -701,6 +731,7 @@ export function inspectPdf(input) {
       throw unread
     }
     flateScanned++
+    noteInvisible(inflated, extras)
     walk(inflated, counts, info, scripts, extras, bytes)
   }
 
@@ -736,6 +767,9 @@ export function inspectPdf(input) {
     scriptTexts: scripts,
     openActions: extras.openActions,
     uris: extras.uris,
+    literals: extras.literals,
+    bidi: extras.bidi,
+    invisible: extras.invisible,
     names: watched,
     info,
     flateScanned,

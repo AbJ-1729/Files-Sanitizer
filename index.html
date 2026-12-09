@@ -67,16 +67,17 @@
           <ul>
             <li>Decodes a still PNG and writes a new PNG. Text chunks, EXIF, color profiles, time chunks, and bytes after IEND are not copied.</li>
             <li>Animated PNGs are refused. A still image would drop frames.</li>
+            <li>The preview shows the picture on white and on black. The download keeps the transparency.</li>
           </ul>
           <h2>GIF</h2>
           <ul>
-            <li>Drops comment blocks, plain-text extensions, and application blocks other than a standard 19-byte Netscape loop block. Drops bytes after the trailer.</li>
-            <li>Keeps frames and graphic-control blocks. Pixel data is not re-encoded, so data hidden in the pixels remains.</li>
+            <li>Draws each frame and writes a new GIF from those pixels. A frame faster than 100 ms is raised to 100 ms and listed.</li>
+            <li>Comment blocks, application blocks, and bytes after the trailer are not copied.</li>
           </ul>
           <h2>WebP</h2>
           <ul>
-            <li>Keeps only VP8, VP8L, VP8X, ALPH, ANIM, and ANMF chunks. Drops EXIF, XMP, and any other chunk, plus bytes after the container.</li>
-            <li>Pixel data is not re-encoded.</li>
+            <li>Draws each frame and writes a new WebP from those pixels. A frame faster than 100 ms is raised to 100 ms and listed.</li>
+            <li>The preview shows the picture on white and on black. EXIF and other extra chunks are not copied.</li>
           </ul>
           <h2>BMP</h2>
           <ul>
@@ -88,6 +89,8 @@
             <li>Windows, ELF, and Mach-O programs are refused.</li>
             <li>SVG and HTML are refused. They can contain scripts, and this app does not rebuild markup.</li>
             <li>Audio and video containers, including other RIFF files and ftyp media, are refused.</li>
+            <li>RTF, PostScript, compiled help, shortcuts, OneNote, disk images, gzip-compressed SVG, and UTF-16 markup are named and refused.</li>
+            <li>AVIF and HEIC become a PNG when this browser can decode them. Otherwise there is no download.</li>
             <li>Anything else is refused. There is no download that pretends to be clean.</li>
           </ul>
         </div>

@@ -29,6 +29,22 @@ function removedValue(label, value) {
   return removed(`${label}: ${shown}`, hint)
 }
 
+export function textProblem({ preview, literals, invisible, outside, bidi }) {
+  if (bidi) return 'The text contains a hidden direction mark. There is no download.'
+  if (invisible) return 'The text is drawn invisibly. There is no download.'
+  if (outside) return 'The text is outside the page. There is no download.'
+  const shown = String(preview || '').replace(/\s+/g, ' ').trim()
+  const read = (literals || []).join(' ').replace(/\s+/g, ' ').trim()
+  if (shown.split(' ').length >= 4 && read.split(' ').length >= 4) {
+    const sampleA = shown.slice(0, 24)
+    const sampleB = read.slice(0, 24)
+    if (!shown.includes(sampleB) && !read.includes(sampleA)) {
+      return 'The preview text does not match a second read. There is no download.'
+    }
+  }
+  return ''
+}
+
 export function httpHref(value) {
   try {
     const url = new URL(String(value).trim())
@@ -74,6 +90,7 @@ export function describePdf(report) {
   if (names.XFA) items.push(removed('Removed XFA form'))
   if (names.EmbeddedFile || names.EmbeddedFiles) items.push(removed('Removed attachment'))
   if (names.JBIG2Decode) items.push(removed('Removed JBIG2 image'))
+  if (names.JPXDecode) items.push(removed('Removed JPEG 2000 image'))
   if (names.AcroForm) items.push(removed('Removed form'))
   if (names.Encrypt) items.push(removed('Removed encryption flags'))
   for (const key of ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer', 'CreationDate', 'ModDate']) {
@@ -246,6 +263,7 @@ export function describeGif(report) {
   if (report.apps) items.push(removed('Removed GIF application block'))
   if (report.plain) items.push(removed('Removed GIF plain-text block'))
   if (report.trailing) items.push(removed(`Removed ${report.trailing} bytes after the GIF`))
+  for (const frame of report.fastFrames || []) items.push(removed(`Frame ${frame.index} was ${frame.delay} ms`))
   return items
 }
 
@@ -269,6 +287,7 @@ export function describeWebp(report) {
   const items = []
   for (const tag of report.dropped || []) items.push(removed(`Removed ${tag} chunk`))
   if (report.trailing) items.push(removed(`Removed ${report.trailing} bytes after the WebP`))
+  for (const frame of report.fastFrames || []) items.push(removed(`Frame ${frame.index} was ${frame.delay} ms`))
   return items
 }
 

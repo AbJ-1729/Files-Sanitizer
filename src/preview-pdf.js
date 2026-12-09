@@ -55,13 +55,34 @@ export async function previewPdf(input, onProgress) {
     task.destroy?.().catch(() => {})
   }
 
+  const bidiMark = /[\u202A-\u202E\u2066-\u2069]/
+  let text = ''
+  let outside = false
+  let bidi = false
   try {
-    if (pdf.numPages > 0) await page(1)
-    if (typeof onProgress === 'function') await onProgress(1)
+    const count = pdf.numPages
+    for (let index = 1; index <= count; index++) {
+      if (index === 1) await page(1)
+      const pdfPage = await pdf.getPage(index)
+      const view = pdfPage.getViewport({ scale: 1 })
+      const content = await pdfPage.getTextContent()
+      for (const item of content.items || []) {
+        const str = item.str || ''
+        text += str
+        if (item.hasEOL) text += '\n'
+        if (bidiMark.test(str)) bidi = true
+        const x = item.transform?.[4] ?? 0
+        const y = item.transform?.[5] ?? 0
+        if (x < -2 || y < -2 || x > view.width + 2 || y > view.height + 2) outside = true
+      }
+      pdfPage.cleanup?.()
+      if (typeof onProgress === 'function') await onProgress(index / count)
+    }
+    if (!count && typeof onProgress === 'function') await onProgress(1)
   } catch (error) {
     close()
     throw error
   }
 
-  return { count: pdf.numPages, page, close }
+  return { count: pdf.numPages, page, close, text, outside, bidi }
 }

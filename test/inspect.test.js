@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { PDFDocument, PDFName, PDFRawStream, PDFString } from 'pdf-lib'
 import { inspectPdf } from '../src/inspect-pdf.js'
 import { inspectJpeg } from '../src/inspect-jpeg.js'
-import { describeJpeg, describePdf, verifyJpeg, verifyPdf } from '../src/report.js'
+import { describeJpeg, describePdf, textProblem, verifyJpeg, verifyPdf } from '../src/report.js'
 import { sanitizePdf } from '../src/sanitize-pdf.js'
 import {
   SCRIPT,
@@ -72,6 +72,46 @@ test('only an http or https address is a web link', () => {
   assert.equal(items.length, 2)
   assert.equal(items[0].href, 'https://example.com/papers/1')
   assert.equal(items[1].href, undefined)
+})
+
+test('hidden direction marks and a mismatched second read block the download', () => {
+  assert.match(textProblem({ preview: 'hello', literals: [], invisible: false, outside: false, bidi: true }), /direction/)
+  assert.match(textProblem({ preview: 'hello', literals: [], invisible: true, outside: false, bidi: false }), /invisibly/)
+  assert.match(textProblem({ preview: 'hello', literals: [], invisible: false, outside: true, bidi: false }), /outside/)
+  assert.match(textProblem({
+    preview: 'the preview says one thing here',
+    literals: ['a completely different sentence'],
+    invisible: false,
+    outside: false,
+    bidi: false,
+  }), /second read/)
+  assert.equal(textProblem({
+    preview: 'Keep this sentence.',
+    literals: ['Keep this sentence.'],
+    invisible: false,
+    outside: false,
+    bidi: false,
+  }), '')
+})
+
+test('an indirect launch action is not left in the rebuilt PDF', async () => {
+  const { PDFDocument, PDFName, PDFString } = await import('pdf-lib')
+  const doc = await PDFDocument.create()
+  const page = doc.addPage([200, 200])
+  const kind = doc.context.register(PDFName.of('Launch'))
+  const action = doc.context.obj({ Type: 'Action', F: PDFString.of('notes.exe') })
+  action.set(PDFName.of('S'), kind)
+  const link = doc.context.register(doc.context.obj({
+    Type: 'Annot',
+    Subtype: 'Link',
+    Rect: [0, 0, 10, 10],
+    A: action,
+  }))
+  page.node.set(PDFName.of('Annots'), doc.context.obj([link]))
+  const source = await doc.save({ useObjectStreams: false })
+  const { bytes } = await sanitizePdf(source)
+  const report = inspectPdf(bytes)
+  assert.equal(report.names.Launch, 0)
 })
 
 test('pdf rebuild reports progress as each step finishes', async () => {

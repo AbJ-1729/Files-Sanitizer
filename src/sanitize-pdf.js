@@ -8,6 +8,8 @@ import {
   PDFString,
   EncryptedPDFError,
 } from 'pdf-lib'
+import { cappedInflate } from './limits.js'
+import { sanitizeJpeg } from './sanitize-jpeg.js'
 
 const DANGEROUS_ACTIONS = new Set([
   'JavaScript',
@@ -39,17 +41,42 @@ const DROP_ANNOT = new Set([
   'PrinterMark',
   'TrapNet',
   'Watermark',
+  'Text',
+  'Stamp',
+  'Ink',
+  'FreeText',
 ])
+
+const NOTE_LABELS = {
+  Text: 'Removed note',
+  Stamp: 'Removed stamp',
+  Ink: 'Removed ink',
+  FreeText: 'Removed free text',
+}
 
 function nameOf(obj) {
   if (!obj || typeof obj.decodeText !== 'function') return ''
   return obj.decodeText().replace(/^\//, '')
 }
 
-function lookupDict(doc, value) {
+function lookup(doc, value) {
   if (!value) return null
-  const obj = value instanceof PDFRef ? doc.context.lookup(value) : value
-  return obj instanceof PDFDict ? obj : null
+  return value instanceof PDFRef ? doc.context.lookup(value) : value
+}
+
+function asDict(obj) {
+  if (!obj) return null
+  if (obj instanceof PDFDict) return obj
+  if (obj.dict instanceof PDFDict) return obj.dict
+  return null
+}
+
+function lookupDict(doc, value) {
+  return asDict(lookup(doc, value))
+}
+
+function resolvePdfName(doc, value) {
+  return nameOf(lookup(doc, value))
 }
 
 function filterNames(doc, filter) {
@@ -64,21 +91,26 @@ function filterNames(doc, filter) {
   return []
 }
 
-function isDangerousAction(doc, action, depth = 0) {
-  if (!action || depth > 8) return false
-  const dict = lookupDict(doc, action)
-  if (!dict) {
-    const obj = action instanceof PDFRef ? doc.context.lookup(action) : action
-    if (obj instanceof PDFArray) {
-      for (let i = 0; i < obj.size(); i++) {
-        if (isDangerousAction(doc, obj.get(i), depth + 1)) return true
-      }
+function isDangerousAction(doc, action, seen = new Set()) {
+  if (!action) return false
+  if (seen.size > 200) throw refuse('This PDF has an action chain that cannot be checked. There is no download.', 'action')
+  if (action instanceof PDFRef) {
+    const key = action.toString()
+    if (seen.has(key)) return false
+    seen.add(key)
+  }
+  const obj = lookup(doc, action)
+  if (obj instanceof PDFArray) {
+    for (let i = 0; i < obj.size(); i++) {
+      if (isDangerousAction(doc, obj.get(i), seen)) return true
     }
     return false
   }
-  if (DANGEROUS_ACTIONS.has(nameOf(dict.get(PDFName.of('S'))))) return true
+  const dict = asDict(obj)
+  if (!dict) return false
+  if (DANGEROUS_ACTIONS.has(resolvePdfName(doc, dict.get(PDFName.of('S'))))) return true
   if (dict.has(PDFName.of('JS')) || dict.has(PDFName.of('JavaScript'))) return true
-  if (dict.has(PDFName.of('Next')) && isDangerousAction(doc, dict.get(PDFName.of('Next')), depth + 1)) return true
+  if (dict.has(PDFName.of('Next')) && isDangerousAction(doc, dict.get(PDFName.of('Next')), seen)) return true
   return false
 }
 
@@ -95,43 +127,277 @@ function stripOutlines(doc, node, depth, seen) {
   stripOutlines(doc, dict.get(PDFName.of('Next')), depth + 1, seen)
 }
 
-function stripJbig2(doc, pageNode) {
-  let removed = false
-  let node = pageNode
-  for (let guard = 0; node && guard < 6; guard++) {
-    const resources = lookupDict(doc, node.get(PDFName.of('Resources')))
-    const xobjects = resources && lookupDict(doc, resources.get(PDFName.of('XObject')))
-    if (xobjects) {
-      for (const key of [...xobjects.keys()]) {
-        const image = lookupDict(doc, xobjects.get(key))
-        if (!image) continue
-        const subtype = nameOf(image.get(PDFName.of('Subtype')))
-        const filters = filterNames(doc, image.get(PDFName.of('Filter')))
-        if (subtype === 'Image' && filters.includes('JBIG2Decode')) {
-          xobjects.delete(key)
-          removed = true
-        }
+function unsafeKind(doc, dict) {
+  const subtype = resolvePdfName(doc, dict.get(PDFName.of('Subtype')))
+  const filters = filterNames(doc, dict.get(PDFName.of('Filter')))
+  if (subtype === 'PS') return 'ps'
+  if (filters.includes('JBIG2Decode')) return 'jbig2'
+  if (filters.includes('JPXDecode')) return 'jpx'
+  return ''
+}
+
+function markUnsafe(found, kind) {
+  if (kind === 'jbig2') found.jbig2 = true
+  if (kind === 'jpx') found.jpx = true
+  if (kind === 'ps') found.ps = true
+}
+
+function stripResources(doc, resources, seen, found) {
+  if (!resources) return
+  const mark = resources instanceof PDFRef ? resources.toString() : ''
+  if (mark && seen.has(mark)) return
+  if (mark) seen.add(mark)
+  const xobjects = lookupDict(doc, resources.get(PDFName.of('XObject')))
+  if (xobjects) {
+    for (const key of [...xobjects.keys()]) {
+      const obj = lookup(doc, xobjects.get(key))
+      const dict = asDict(obj)
+      if (!dict) continue
+      const kind = unsafeKind(doc, dict)
+      if (kind) {
+        xobjects.delete(key)
+        markUnsafe(found, kind)
+        continue
+      }
+      const mask = lookup(doc, dict.get(PDFName.of('SMask')))
+      const maskDict = asDict(mask)
+      const maskKind = maskDict && unsafeKind(doc, maskDict)
+      if (maskKind) {
+        dict.delete(PDFName.of('SMask'))
+        markUnsafe(found, maskKind)
+      }
+      if (resolvePdfName(doc, dict.get(PDFName.of('Subtype'))) === 'Form') {
+        stripResources(doc, lookupDict(doc, dict.get(PDFName.of('Resources'))), seen, found)
       }
     }
+  }
+  const patterns = lookupDict(doc, resources.get(PDFName.of('Pattern')))
+  if (patterns) {
+    for (const key of [...patterns.keys()]) {
+      const dict = asDict(lookup(doc, patterns.get(key)))
+      if (!dict) continue
+      const kind = unsafeKind(doc, dict)
+      if (kind) {
+        patterns.delete(key)
+        markUnsafe(found, kind)
+        continue
+      }
+      stripResources(doc, lookupDict(doc, dict.get(PDFName.of('Resources'))), seen, found)
+    }
+  }
+  const states = lookupDict(doc, resources.get(PDFName.of('ExtGState')))
+  if (states) {
+    for (const key of [...states.keys()]) {
+      const dict = asDict(lookup(doc, states.get(key)))
+      if (!dict) continue
+      const mask = asDict(lookup(doc, dict.get(PDFName.of('SMask'))))
+      const kind = mask && unsafeKind(doc, mask)
+      if (kind) {
+        dict.delete(PDFName.of('SMask'))
+        markUnsafe(found, kind)
+      }
+    }
+  }
+}
+
+function stripUnsafe(doc, pageNode) {
+  const found = { jbig2: false, jpx: false, ps: false }
+  const seen = new Set()
+  let node = pageNode
+  for (let guard = 0; node && guard < 6; guard++) {
+    stripResources(doc, lookupDict(doc, node.get(PDFName.of('Resources'))), seen, found)
     const parent = lookupDict(doc, node.get(PDFName.of('Parent')))
     if (!parent || parent === node) break
     node = parent
   }
-  return removed
+  return found
+}
+
+function streamText(doc, value) {
+  const obj = lookup(doc, value)
+  if (!obj) return ''
+  if (obj instanceof PDFArray) {
+    let text = ''
+    for (let i = 0; i < obj.size(); i++) text += streamText(doc, obj.get(i))
+    return text
+  }
+  if (!obj.contents) return ''
+  const dict = asDict(obj)
+  const filters = filterNames(doc, dict && dict.get(PDFName.of('Filter')))
+  try {
+    const data = filters.includes('FlateDecode') ? cappedInflate(obj.contents) : obj.contents
+    let text = ''
+    const limit = Math.min(data.length, 2_000_000)
+    for (let i = 0; i < limit; i++) text += String.fromCharCode(data[i])
+    return text
+  } catch (error) {
+    if (error?.code === 'size' || error?.code === 'unreadable') throw error
+    return ''
+  }
+}
+
+function pageShowsText(doc, pageNode) {
+  return /\b(?:Tj|TJ)\b/.test(streamText(doc, pageNode.get(PDFName.of('Contents'))))
+}
+
+function fileNameOf(doc, value) {
+  const obj = lookup(doc, value)
+  const dict = asDict(obj)
+  if (!dict) return nameOf(obj)
+  return [dict.get(PDFName.of('UF')), dict.get(PDFName.of('F')), dict.get(PDFName.of('Desc'))]
+    .map((entry) => {
+      const named = lookup(doc, entry)
+      return named && typeof named.decodeText === 'function' ? named.decodeText() : ''
+    })
+    .join(' ')
+}
+
+function namesInvoice(doc, value) {
+  const obj = lookup(doc, value)
+  if (obj instanceof PDFArray) {
+    for (let i = 0; i < obj.size(); i++) if (namesInvoice(doc, obj.get(i))) return true
+    return false
+  }
+  return /invoice/i.test(fileNameOf(doc, value))
+}
+
+function stripCarriers(doc, pageNode) {
+  let invoice = false
+  const seen = new Set()
+  const visit = (value) => {
+    if (!value) return
+    if (value instanceof PDFRef) {
+      const key = value.toString()
+      if (seen.has(key)) return
+      seen.add(key)
+      visit(lookup(doc, value))
+      return
+    }
+    const dict = asDict(value)
+    if (!dict) {
+      if (value instanceof PDFArray) {
+        for (let i = 0; i < value.size(); i++) visit(value.get(i))
+      }
+      return
+    }
+    for (const name of ['AF', 'PieceInfo', 'Thumb', 'Alternates', 'OPI']) {
+      const key = PDFName.of(name)
+      if (!dict.has(key)) continue
+      if (name === 'AF' && namesInvoice(doc, dict.get(key))) invoice = true
+      dict.delete(key)
+    }
+    for (const key of [...dict.keys()]) visit(dict.get(key))
+  }
+  visit(pageNode)
+  return invoice
+}
+
+function usageSplits(doc, dict) {
+  const usage = lookupDict(doc, dict.get(PDFName.of('Usage')))
+  if (!usage) return false
+  const view = lookupDict(doc, usage.get(PDFName.of('View')))
+  const print = lookupDict(doc, usage.get(PDFName.of('Print')))
+  if (!view || !print) return false
+  const viewState = resolvePdfName(doc, view.get(PDFName.of('ViewState')))
+  const printState = resolvePdfName(doc, print.get(PDFName.of('PrintState')))
+  return Boolean(viewState && printState && viewState !== printState)
+}
+
+function stripOptionalContent(doc) {
+  const catalog = doc.catalog
+  const props = lookupDict(doc, catalog.get(PDFName.of('OCProperties')))
+  let split = false
+  const seen = new Set()
+  const visit = (value) => {
+    if (!value) return
+    if (value instanceof PDFRef) {
+      const key = value.toString()
+      if (seen.has(key)) return
+      seen.add(key)
+      visit(lookup(doc, value))
+      return
+    }
+    if (value instanceof PDFArray) {
+      for (let i = 0; i < value.size(); i++) visit(value.get(i))
+      return
+    }
+    const dict = asDict(value)
+    if (!dict) return
+    if (usageSplits(doc, dict)) split = true
+    if (dict.has(PDFName.of('Usage'))) dict.delete(PDFName.of('Usage'))
+    if (dict.has(PDFName.of('AS'))) dict.delete(PDFName.of('AS'))
+  }
+  visit(props)
+  for (const page of doc.getPages()) visit(page.node)
+  if (split) throw refuse('This PDF prints a different page than it shows. There is no download.', 'ocg')
+  catalog.delete(PDFName.of('OCProperties'))
+}
+
+async function rebuildJpegs(doc) {
+  let found = false
+  for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+    const dict = asDict(obj)
+    if (!dict || !obj.contents) continue
+    if (resolvePdfName(doc, dict.get(PDFName.of('Subtype'))) !== 'Image') continue
+    const filters = filterNames(doc, dict.get(PDFName.of('Filter')))
+    if (!filters.includes('DCTDecode')) continue
+    found = true
+    if (filters.length !== 1 || typeof createImageBitmap !== 'function') {
+      throw refuse('This PDF has a JPEG picture that could not be rebuilt. There is no download.', 'jpeg')
+    }
+    const rebuilt = await sanitizeJpeg(obj.contents)
+    obj.contents = rebuilt.bytes
+    dict.set(PDFName.of('Width'), doc.context.obj(rebuilt.width))
+    dict.set(PDFName.of('Height'), doc.context.obj(rebuilt.height))
+    dict.delete(PDFName.of('DecodeParms'))
+  }
+  return found
+}
+
+function assertClean(doc) {
+  const found = { jbig2: false, jpx: false, ps: false }
+  const seen = new Set()
+  for (const page of doc.getPages()) stripResources(doc, lookupDict(doc, page.node.get(PDFName.of('Resources'))), seen, found)
+  if (found.jbig2 || found.jpx || found.ps) {
+    throw refuse('An unsafe image stream is still in the PDF. There is no download.', 'image')
+  }
+  if (isDangerousAction(doc, doc.catalog.get(PDFName.of('OpenAction')))) {
+    throw refuse('A dangerous action is still in the PDF. There is no download.', 'action')
+  }
+  if (isDangerousAction(doc, doc.catalog.get(PDFName.of('AA')))) {
+    throw refuse('A dangerous action is still in the PDF. There is no download.', 'action')
+  }
+  for (const page of doc.getPages()) {
+    const annots = page.node.Annots()
+    if (!annots) continue
+    for (let i = 0; i < annots.size(); i++) {
+      const annot = lookupDict(doc, annots.get(i))
+      if (!annot) continue
+      if (isDangerousAction(doc, annot.get(PDFName.of('A'))) || isDangerousAction(doc, annot.get(PDFName.of('AA')))) {
+        throw refuse('A dangerous action is still in the PDF. There is no download.', 'action')
+      }
+    }
+  }
 }
 
 function stripAnnots(doc, pageNode) {
   const annots = pageNode.Annots()
-  if (!annots) return { widgets: false, actions: false, attachments: false }
+  if (!annots) return { widgets: false, actions: false, attachments: false, notes: [] }
   const keep = []
-  const found = { widgets: false, actions: false, attachments: false }
+  const found = { widgets: false, actions: false, attachments: false, notes: [] }
+  let redact = false
   for (let i = 0; i < annots.size(); i++) {
     const ref = annots.get(i)
     const annot = lookupDict(doc, ref)
     if (!annot) continue
-    const subtype = nameOf(annot.get(PDFName.of('Subtype')))
+    const subtype = resolvePdfName(doc, annot.get(PDFName.of('Subtype')))
+    if (subtype === 'Redact') {
+      redact = true
+      continue
+    }
     if (DROP_ANNOT.has(subtype)) {
       if (subtype === 'FileAttachment') found.attachments = true
+      if (NOTE_LABELS[subtype]) found.notes.push(NOTE_LABELS[subtype])
       continue
     }
     if (subtype === 'Widget' || annot.has(PDFName.of('FT'))) {
@@ -146,6 +412,9 @@ function stripAnnots(doc, pageNode) {
     const stillLinked = annot.has(PDFName.of('A')) || annot.has(PDFName.of('Dest'))
     if (subtype === 'Link' && !stillLinked) continue
     keep.push(ref)
+  }
+  if (redact && pageShowsText(doc, pageNode)) {
+    throw refuse('This PDF has a redaction mark over text. There is no download.', 'redact')
   }
   if (keep.length) pageNode.set(PDFName.of('Annots'), doc.context.obj(keep))
   else pageNode.delete(PDFName.of('Annots'))
@@ -290,23 +559,44 @@ export async function sanitizePdf(input, onProgress) {
   stripOutlines(src, catalog.get(PDFName.of('Outlines')), 0, new Set())
   await report(0.3)
 
+  stripOptionalContent(src)
   let droppedJbig2 = false
+  let droppedJpx = false
+  let droppedPs = false
+  let removedInvoice = false
+  const notes = []
   const pages = src.getPages()
   for (let index = 0; index < pages.length; index++) {
     const page = pages[index]
     page.node.delete(PDFName.of('AA'))
-    stripAnnots(src, page.node)
-    if (stripJbig2(src, page.node)) droppedJbig2 = true
-    await report(0.3 + (0.25 * (index + 1)) / pages.length)
+    const annots = stripAnnots(src, page.node)
+    notes.push(...annots.notes)
+    const unsafe = stripUnsafe(src, page.node)
+    droppedJbig2 = droppedJbig2 || unsafe.jbig2
+    droppedJpx = droppedJpx || unsafe.jpx
+    droppedPs = droppedPs || unsafe.ps
+    if (stripCarriers(src, page.node)) removedInvoice = true
+    await report(0.3 + (0.2 * (index + 1)) / pages.length)
   }
 
   const dst = await PDFDocument.create()
   const copied = await dst.copyPages(src, src.getPageIndices())
-  await report(0.75)
+  await report(0.7)
   for (const page of copied) dst.addPage(page)
   stripDocumentInfo(dst)
+  for (const page of dst.getPages()) {
+    const unsafe = stripUnsafe(dst, page.node)
+    droppedJbig2 = droppedJbig2 || unsafe.jbig2
+    droppedJpx = droppedJpx || unsafe.jpx
+    droppedPs = droppedPs || unsafe.ps
+    if (stripCarriers(dst, page.node)) removedInvoice = true
+  }
+  await rebuildJpegs(dst)
+  assertClean(dst)
   await report(0.85)
   const saved = await dst.save({ useObjectStreams: false })
+  const check = await PDFDocument.load(saved, { updateMetadata: false })
+  assertClean(check)
   await report(1)
-  return { bytes: saved, droppedJbig2 }
+  return { bytes: saved, droppedJbig2, droppedJpx, droppedPs, removedInvoice, notes }
 }
