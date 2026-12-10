@@ -16,6 +16,7 @@ import {
   describePng,
   describeWebp,
   httpHref,
+  notCleanedLine,
   textProblem,
   verifyGif,
   verifyJpeg,
@@ -187,6 +188,51 @@ function downloadName(name, ext) {
   return `${clean}-cleaned.${ext}`
 }
 
+function originalName(file) {
+  const name = String(file?.name || 'document').replace(/[\\/]/g, '').trim()
+  return name.slice(0, 120) || 'document'
+}
+
+function offerDownload(bytes, name, mime, file) {
+  current = { bytes, name, mime: mime || 'application/octet-stream', file }
+  download.hidden = false
+  download.disabled = false
+  download.textContent = `Download ${name}`
+}
+
+function reasonFor(error, id) {
+  const text = `${error?.name || ''} ${error?.message || ''}`
+  if (error?.code === 'tab' || error?.name === 'RangeError' || /memory|allocation|array buffer/i.test(text)) {
+    return 'the file is too big for this tab'
+  }
+  switch (error?.code) {
+    case 'password': return 'this PDF needs a password'
+    case 'decode': return 'the picture would not decode'
+    case 'size': return 'the file is too large'
+    case 'unreadable': return 'a compressed section could not be read'
+    case 'action': return 'a dangerous action could not be removed'
+    case 'image': return 'an unsafe image could not be removed'
+    case 'ocg': return 'the print page differs from the screen'
+    case 'redact': return 'a redaction mark sits over text'
+    case 'jpeg': return 'a JPEG in the PDF could not be rebuilt'
+    case 'empty': return 'this PDF has no pages'
+    case 'animated': return 'an animated PNG would drop frames'
+    case 'parse': return 'the file could not be rebuilt'
+    default:
+      if (id && REFUSALS[id.kind]) return id.label
+      return 'the file could not be rebuilt'
+  }
+}
+
+function showUncleaned(file, bytes, reason) {
+  summary.textContent = file?.name || ''
+  result.hidden = false
+  previewCol.hidden = true
+  renderItems(report, [{ tone: 'bad', line: notCleanedLine(reason) }])
+  offerDownload(bytes, originalName(file), file?.type, file)
+  setStatus('Ready.')
+}
+
 function remember(url) {
   previewUrls.push(url)
   return url
@@ -198,13 +244,20 @@ async function handleFile(file) {
   releasePreviews()
   result.hidden = true
   saved.hidden = true
-  download.disabled = true
-  download.textContent = 'Download cleaned file'
+  download.hidden = false
+  download.disabled = false
+  download.textContent = `Download ${originalName(file)}`
   const started = performance.now()
 
   if (!file) return
   if (file.size < 4) {
-    setStatus('That file is too small to rebuild.')
+    let tiny = new Uint8Array()
+    try {
+      tiny = new Uint8Array(await file.arrayBuffer())
+    } catch {
+      tiny = new Uint8Array()
+    }
+    showUncleaned(file, tiny, 'the file is too small')
     return
   }
 
@@ -228,7 +281,7 @@ async function handleFile(file) {
         setProgress(fraction * 0.08)
       })
     } catch (error) {
-      showStop(file, tabMessage(error))
+      showUncleaned(file, null, reasonFor(error))
       return
     }
     if (token !== generation) return
@@ -236,12 +289,7 @@ async function handleFile(file) {
 
     const id = identify(bytes)
     if (REFUSALS[id.kind]) {
-      summary.textContent = `${file.name} · ${id.label}`
-      result.hidden = false
-      download.hidden = true
-      previewCol.hidden = true
-      renderItems(report, [{ tone: 'bad', line: `Refused: ${id.label}`, hint: REFUSALS[id.kind] }])
-      setStatus('No download.')
+      showUncleaned(file, bytes, id.label)
       return
     }
 
@@ -293,7 +341,7 @@ async function handleFile(file) {
       } else if (id.kind === 'png') {
         const info = inspectPng(bytes)
         if (info.animated) {
-          throw Object.assign(new Error('This PNG is animated. A still image would drop frames, so there is no download.'), { code: 'refuse' })
+          throw Object.assign(new Error('An animated PNG would drop frames.'), { code: 'animated' })
         }
         findings = describePng(info)
         await span(0.08, 0.2)(1)
@@ -342,12 +390,7 @@ async function handleFile(file) {
       }
     } catch (error) {
       if (token !== generation) return
-      summary.textContent = `${file.name} · ${id.label}`
-      result.hidden = false
-      download.hidden = true
-      previewCol.hidden = true
-      renderItems(report, [tabMessage(error)])
-      setStatus('No download.')
+      showUncleaned(file, bytes, reasonFor(error, id))
       return
     }
     if (token !== generation) {
@@ -361,7 +404,7 @@ async function handleFile(file) {
       ? verifyPdf(cleaned.bytes, inspectPdf(bytes), bytes)
       : id.kind === 'jpeg'
         ? verifyJpeg(cleaned.bytes, inspectJpeg(bytes))
-        : id.kind === 'png' || id.kind === 'bmp'
+        : id.kind === 'png' || id.kind === 'bmp' || id.kind === 'avif' || id.kind === 'heic'
           ? verifyPng(cleaned.bytes)
           : id.kind === 'gif'
             ? verifyGif(cleaned.bytes)
@@ -371,10 +414,10 @@ async function handleFile(file) {
     result.hidden = false
     const seconds = ((performance.now() - started) / 1000).toFixed(1)
     if (!cleaned?.bytes?.length) {
-      findings.push({ tone: 'bad', line: 'No cleaned file', hint: '' })
+      findings.push({ tone: 'bad', line: notCleanedLine('the file could not be rebuilt') })
       renderItems(report, findings)
-      download.disabled = true
-      setStatus('No download.')
+      offerDownload(bytes, originalName(file), file.type, file)
+      setStatus('Ready.')
       return
     }
     const leftovers = verification.checks
@@ -383,13 +426,7 @@ async function handleFile(file) {
     renderItems(report, findings.concat(leftovers))
 
     const name = downloadName(file.name, ext)
-    current = {
-      bytes: cleaned.bytes,
-      name,
-      mime,
-    }
-    download.disabled = false
-    download.textContent = `Download ${name}`
+    offerDownload(cleaned.bytes, name, mime, file)
     summary.textContent = `${file.name} · ${formatBytes(file.size)} → ${formatBytes(cleaned.bytes.length)} · ${seconds}s`
     setStatus('Ready.')
   } finally {
@@ -397,9 +434,18 @@ async function handleFile(file) {
   }
 }
 
-function saveCurrent() {
+async function saveCurrent() {
   if (!current) return
-  const blob = new Blob([current.bytes], { type: current.mime })
+  let bytes = current.bytes
+  if ((!bytes || !bytes.length) && current.file) {
+    try {
+      bytes = new Uint8Array(await current.file.arrayBuffer())
+    } catch {
+      return
+    }
+  }
+  if (!bytes) return
+  const blob = new Blob([bytes], { type: current.mime })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
@@ -469,23 +515,6 @@ document.querySelector('#sample-pdf').addEventListener('click', () => {
 document.querySelector('#sample-jpeg').addEventListener('click', () => {
   loadSample('./fixtures/noted-photo.jpg', 'noted-photo.jpg', 'image/jpeg')
 })
-
-function tabMessage(error) {
-  const text = `${error?.name || ''} ${error?.message || ''}`
-  if (error?.code === 'tab' || error?.name === 'RangeError' || /memory|allocation|array buffer/i.test(text)) {
-    return { tone: 'bad', line: 'This file is too big for this browser tab. It was not uploaded.', hint: '' }
-  }
-  return { tone: 'bad', line: 'No cleaned file', hint: error?.message || 'This file could not be rebuilt.' }
-}
-
-function showStop(file, entry) {
-  summary.textContent = file?.name || ''
-  result.hidden = false
-  download.hidden = true
-  previewCol.hidden = true
-  renderItems(report, [entry])
-  setStatus('No download.')
-}
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {

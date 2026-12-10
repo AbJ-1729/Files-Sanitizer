@@ -29,6 +29,11 @@ function removedValue(label, value) {
   return removed(`${label}: ${shown}`, hint)
 }
 
+export function notCleanedLine(reason) {
+  const text = String(reason || 'the file could not be rebuilt').replace(/\s+/g, ' ').trim().replace(/\.+$/, '')
+  return `Not cleaned: ${text}.`
+}
+
 export function textProblem({ preview, literals, invisible, outside, bidi }) {
   const lines = []
   const shown = String(preview || '').replace(/\s+/g, ' ').trim()

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { PDFDocument, PDFName, PDFRawStream, PDFString } from 'pdf-lib'
 import { inspectPdf } from '../src/inspect-pdf.js'
 import { inspectJpeg } from '../src/inspect-jpeg.js'
-import { describeJpeg, describePdf, textProblem, verifyJpeg, verifyPdf } from '../src/report.js'
+import { describeJpeg, describePdf, notCleanedLine, textProblem, verifyJpeg, verifyPdf } from '../src/report.js'
 import { sanitizePdf } from '../src/sanitize-pdf.js'
 import {
   SCRIPT,
@@ -72,6 +72,11 @@ test('only an http or https address is a web link', () => {
   assert.equal(items.length, 2)
   assert.equal(items[0].href, 'https://example.com/papers/1')
   assert.equal(items[1].href, undefined)
+})
+
+test('an uncleaned file is one short line', () => {
+  assert.equal(notCleanedLine('this PDF needs a password'), 'Not cleaned: this PDF needs a password.')
+  assert.equal(notCleanedLine('this is RTF').toLowerCase().includes('no download'), false)
 })
 
 test('text checks are one line each and do not refuse a cleaned file', () => {
