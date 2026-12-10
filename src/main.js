@@ -268,23 +268,14 @@ async function handleFile(file) {
         if (cleaned.droppedJpx) findings.push({ tone: 'removed', line: 'Removed JPEG 2000 image' })
         if (cleaned.droppedPs) findings.push({ tone: 'removed', line: 'Removed PostScript image' })
         const second = inspectPdf(cleaned.bytes)
-        const problem = textProblem({
+        for (const line of textProblem({
           preview: viewed.text,
           literals: second.literals,
           invisible: second.invisible,
           outside: viewed.outside,
           bidi: viewed.bidi || second.bidi,
-        })
-        if (problem) {
-          findings.push({ tone: 'bad', line: problem })
-          summary.textContent = `${file.name} · ${id.label}`
-          result.hidden = false
-          download.hidden = false
-          download.disabled = true
-          previewCol.hidden = false
-          renderItems(report, findings)
-          setStatus('No download.')
-          return
+        })) {
+          findings.push({ tone: 'bad', line })
         }
         mime = 'application/pdf'
         ext = 'pdf'

@@ -30,19 +30,20 @@ function removedValue(label, value) {
 }
 
 export function textProblem({ preview, literals, invisible, outside, bidi }) {
-  if (bidi) return 'The text contains a hidden direction mark. There is no download.'
-  if (invisible) return 'The text is drawn invisibly. There is no download.'
-  if (outside) return 'The text is outside the page. There is no download.'
+  const lines = []
   const shown = String(preview || '').replace(/\s+/g, ' ').trim()
   const read = (literals || []).join(' ').replace(/\s+/g, ' ').trim()
   if (shown.split(' ').length >= 4 && read.split(' ').length >= 4) {
     const sampleA = shown.slice(0, 24)
     const sampleB = read.slice(0, 24)
     if (!shown.includes(sampleB) && !read.includes(sampleA)) {
-      return 'The preview text does not match a second read. There is no download.'
+      lines.push('The preview text does not match a second read.')
     }
   }
-  return ''
+  if (invisible) lines.push('The text is drawn invisibly.')
+  if (outside) lines.push('The text is outside the page.')
+  if (bidi) lines.push('The text contains a hidden direction mark.')
+  return lines
 }
 
 export function httpHref(value) {

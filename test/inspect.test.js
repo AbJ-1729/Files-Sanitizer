@@ -74,24 +74,53 @@ test('only an http or https address is a web link', () => {
   assert.equal(items[1].href, undefined)
 })
 
-test('hidden direction marks and a mismatched second read block the download', () => {
-  assert.match(textProblem({ preview: 'hello', literals: [], invisible: false, outside: false, bidi: true }), /direction/)
-  assert.match(textProblem({ preview: 'hello', literals: [], invisible: true, outside: false, bidi: false }), /invisibly/)
-  assert.match(textProblem({ preview: 'hello', literals: [], invisible: false, outside: true, bidi: false }), /outside/)
-  assert.match(textProblem({
+test('text checks are one line each and do not refuse a cleaned file', () => {
+  assert.deepEqual(textProblem({ preview: 'hello', literals: [], invisible: false, outside: false, bidi: true }), [
+    'The text contains a hidden direction mark.',
+  ])
+  assert.deepEqual(textProblem({ preview: 'hello', literals: [], invisible: true, outside: false, bidi: false }), [
+    'The text is drawn invisibly.',
+  ])
+  assert.deepEqual(textProblem({ preview: 'hello', literals: [], invisible: false, outside: true, bidi: false }), [
+    'The text is outside the page.',
+  ])
+  assert.deepEqual(textProblem({
     preview: 'the preview says one thing here',
     literals: ['a completely different sentence'],
     invisible: false,
     outside: false,
     bidi: false,
-  }), /second read/)
-  assert.equal(textProblem({
+  }), [
+    'The preview text does not match a second read.',
+  ])
+  assert.deepEqual(textProblem({
+    preview: 'the preview says one thing here',
+    literals: ['a completely different sentence'],
+    invisible: true,
+    outside: true,
+    bidi: true,
+  }), [
+    'The preview text does not match a second read.',
+    'The text is drawn invisibly.',
+    'The text is outside the page.',
+    'The text contains a hidden direction mark.',
+  ])
+  assert.deepEqual(textProblem({
     preview: 'Keep this sentence.',
     literals: ['Keep this sentence.'],
     invisible: false,
     outside: false,
     bidi: false,
-  }), '')
+  }), [])
+  for (const line of textProblem({
+    preview: 'the preview says one thing here',
+    literals: ['a completely different sentence'],
+    invisible: true,
+    outside: true,
+    bidi: true,
+  })) {
+    assert.equal(line.includes('There is no download'), false)
+  }
 })
 
 test('an indirect launch action is not left in the rebuilt PDF', async () => {
